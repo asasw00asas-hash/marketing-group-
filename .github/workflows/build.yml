@@ -79,7 +79,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p app/src/main/assets temp_release
+          mkdir -p app/src/main/assets temp_release unpacked_raw
           gh release download v1.0 -D temp_release/
           for f in temp_release/*.zip; do
             if [ -e "$f" ]; then
@@ -93,54 +93,188 @@ jobs:
             exit 1
           fi
 
-          curl -L -s "https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar" -o apktool.jar
-          java -jar apktool.jar d -s -r -f "$RAW_APK" -o unpacked_apk
+          unzip -q "$RAW_APK" -d unpacked_raw
+          rm -rf unpacked_raw/META-INF
 
           python3 - << 'EOF'
-          import re
+          import struct
 
-          with open("unpacked_apk/AndroidManifest.xml", "r", encoding="utf-8") as f:
-              xml = f.read()
+          manifest_path = "unpacked_raw/AndroidManifest.xml"
+          with open(manifest_path, "rb") as f:
+              data = f.read()
 
-          m = re.search(r'<manifest\b[^>]*\bpackage="([^"]+)"', xml)
-          old_pkg = m.group(1)
-          new_pkg = old_pkg + ".vip"
-          print(f"Isolating inner app package: {old_pkg} -> {new_pkg}")
+          xml_type, xml_hdr_size, xml_total_size = struct.unpack_from("<HHI", data, 0)
+          assert xml_type == 0x0003, f"Unexpected XML header: {hex(xml_type)}"
 
-          # Keep relative Java/Kotlin class names pointing to original code package
-          xml = re.sub(r'(android:name=")\.([^"]+)"', rf'\1{old_pkg}.\2"', xml)
-
-          # Change root package ID so Android installs it as a separate app
-          xml = re.sub(
-              r'(<manifest\b[^>]*\bpackage=")' + re.escape(old_pkg) + r'"',
-              rf'\1{new_pkg}"',
-              xml,
-              count=1
+          sp_off = xml_hdr_size
+          sp_type, sp_hdr_size, sp_size, str_count, style_count, flags, strings_start, styles_start = struct.unpack_from(
+              "<HHIIIIII", data, sp_off
           )
+          assert sp_type == 0x0001, f"Unexpected StringPool header: {hex(sp_type)}"
+          is_utf8 = bool(flags & 0x00000100)
 
-          # Make all ContentProvider authorities unique to avoid install conflicts
-          def rewrite_auth(match):
-              prefix, auths, suffix = match.group(1), match.group(2), match.group(3)
-              parts = []
-              for a in auths.split(";"):
-                  if old_pkg in a:
-                      parts.append(a.replace(old_pkg, new_pkg))
+          str_offsets = list(struct.unpack_from(f"<{str_count}I", data, sp_off + sp_hdr_size))
+          style_offsets = list(struct.unpack_from(f"<{style_count}I", data, sp_off + sp_hdr_size + 4 * str_count))
+
+          strings = []
+          for i in range(str_count):
+              pos = sp_off + strings_start + str_offsets[i]
+              if is_utf8:
+                  b0 = data[pos]; pos += 1
+                  if b0 & 0x80:
+                      pos += 1
+                  b0 = data[pos]; pos += 1
+                  if b0 & 0x80:
+                      u8_len = ((b0 & 0x7F) << 8) | data[pos]; pos += 1
                   else:
-                      parts.append(a + ".vip")
-              return prefix + ";".join(parts) + suffix
+                      u8_len = b0
+                  s = data[pos:pos + u8_len].decode("utf-8", errors="surrogatepass")
+              else:
+                  u0, = struct.unpack_from("<H", data, pos); pos += 2
+                  if u0 & 0x8000:
+                      u1, = struct.unpack_from("<H", data, pos); pos += 2
+                      u16_len = ((u0 & 0x7FFF) << 16) | u1
+                  else:
+                      u16_len = u0
+                  s = data[pos:pos + u16_len * 2].decode("utf-16le", errors="surrogatepass")
+              strings.append(s)
 
-          xml = re.sub(r'(android:authorities=")([^"]+)(")', rewrite_auth, xml)
+          styles_blob = data[sp_off + styles_start : sp_off + sp_size] if style_count > 0 else b""
+          rest_chunks = bytearray(data[sp_off + sp_size:])
 
-          # Rename custom permissions defined by the app to prevent duplicate permission errors
-          custom_perms = set(re.findall(r'<permission\b[^>]*\bandroid:name="([^"]+)"', xml))
-          for perm in custom_perms:
-              xml = xml.replace(f'android:name="{perm}"', f'android:name="{perm}.vip"')
+          def add_string(new_s):
+              try:
+                  return strings.index(new_s)
+              except ValueError:
+                  strings.append(new_s)
+                  return len(strings) - 1
 
-          with open("unpacked_apk/AndroidManifest.xml", "w", encoding="utf-8") as f:
-              f.write(xml)
+          # Pass 1: discover original package name and app-defined permissions
+          old_pkg = None
+          custom_perms = set()
+          off = 0
+          while off < len(rest_chunks):
+              c_type, c_hdr_size, c_size = struct.unpack_from("<HHI", rest_chunks, off)
+              if c_type == 0x0102:
+                  el_idx, = struct.unpack_from("<i", rest_chunks, off + 20)
+                  attr_start, attr_size, attr_count = struct.unpack_from("<HHH", rest_chunks, off + 24)
+                  el_tag = strings[el_idx] if 0 <= el_idx < len(strings) else ""
+                  for a in range(attr_count):
+                      a_off = off + 16 + attr_start + a * attr_size
+                      _, a_name_idx, a_raw_idx, _, _, tv_type, a_data = struct.unpack_from("<iiiHBBi", rest_chunks, a_off)
+                      a_name = strings[a_name_idx] if 0 <= a_name_idx < len(strings) else ""
+                      val_idx = a_raw_idx if a_raw_idx >= 0 else (a_data if tv_type == 0x03 else -1)
+                      if 0 <= val_idx < len(strings):
+                          val = strings[val_idx]
+                          if el_tag == "manifest" and a_name == "package":
+                              old_pkg = val
+                          elif el_tag == "permission" and a_name == "name":
+                              custom_perms.add(val)
+              off += c_size
+
+          assert old_pkg, "Could not find package attribute in AndroidManifest.xml"
+          new_pkg = old_pkg + ".vip"
+          print(f"Cloned binary AndroidManifest package: {old_pkg} -> {new_pkg}")
+
+          # Pass 2: rewrite package, relative component class names, provider authorities, and custom permissions
+          off = 0
+          while off < len(rest_chunks):
+              c_type, c_hdr_size, c_size = struct.unpack_from("<HHI", rest_chunks, off)
+              if c_type == 0x0102:
+                  el_idx, = struct.unpack_from("<i", rest_chunks, off + 20)
+                  attr_start, attr_size, attr_count = struct.unpack_from("<HHH", rest_chunks, off + 24)
+                  el_tag = strings[el_idx] if 0 <= el_idx < len(strings) else ""
+                  for a in range(attr_count):
+                      a_off = off + 16 + attr_start + a * attr_size
+                      _, a_name_idx, a_raw_idx, _, _, tv_type, a_data = struct.unpack_from("<iiiHBBi", rest_chunks, a_off)
+                      a_name = strings[a_name_idx] if 0 <= a_name_idx < len(strings) else ""
+                      val_idx = a_raw_idx if a_raw_idx >= 0 else (a_data if tv_type == 0x03 else -1)
+                      if 0 <= val_idx < len(strings):
+                          old_val = strings[val_idx]
+                          new_val = old_val
+                          if el_tag == "manifest" and a_name == "package":
+                              new_val = new_pkg
+                          elif a_name == "name" and old_val.startswith(".") and el_tag in (
+                              "application", "activity", "activity-alias", "service", "receiver", "provider"
+                          ):
+                              new_val = old_pkg + old_val
+                          elif a_name == "authorities":
+                              parts = []
+                              for part in old_val.split(";"):
+                                  if old_pkg in part:
+                                      parts.append(part.replace(old_pkg, new_pkg))
+                                  else:
+                                      parts.append(part + ".vip")
+                              new_val = ";".join(parts)
+                          elif a_name == "name" and el_tag in ("permission", "uses-permission") and old_val in custom_perms:
+                              new_val = old_val + ".vip"
+
+                          if new_val != old_val:
+                              new_idx = add_string(new_val)
+                              if a_raw_idx >= 0:
+                                  struct.pack_into("<i", rest_chunks, a_off + 8, new_idx)
+                              if tv_type == 0x03:
+                                  struct.pack_into("<i", rest_chunks, a_off + 16, new_idx)
+              off += c_size
+
+          # Re-encode String Pool
+          new_offsets = []
+          str_buf = bytearray()
+          for s in strings:
+              new_offsets.append(len(str_buf))
+              if is_utf8:
+                  u16_len = len(s.encode("utf-16le", errors="surrogatepass")) // 2
+                  u8_bytes = s.encode("utf-8", errors="surrogatepass")
+                  u8_len = len(u8_bytes)
+                  if u16_len >= 0x80:
+                      str_buf.extend(bytes([(u16_len >> 8) | 0x80, u16_len & 0xFF]))
+                  else:
+                      str_buf.append(u16_len)
+                  if u8_len >= 0x80:
+                      str_buf.extend(bytes([(u8_len >> 8) | 0x80, u8_len & 0xFF]))
+                  else:
+                      str_buf.append(u8_len)
+                  str_buf.extend(u8_bytes)
+                  str_buf.append(0)
+              else:
+                  u16_bytes = s.encode("utf-16le", errors="surrogatepass")
+                  u16_len = len(u16_bytes) // 2
+                  if u16_len >= 0x8000:
+                      str_buf.extend(struct.pack("<HH", (u16_len >> 16) | 0x8000, u16_len & 0xFFFF))
+                  else:
+                      str_buf.extend(struct.pack("<H", u16_len))
+                  str_buf.extend(u16_bytes)
+                  str_buf.extend(b"\x00\x00")
+
+          while len(str_buf) % 4 != 0:
+              str_buf.append(0)
+
+          new_strings_start = sp_hdr_size + 4 * len(strings) + 4 * style_count
+          new_styles_start = (new_strings_start + len(str_buf)) if style_count > 0 else 0
+          new_sp_size = new_strings_start + len(str_buf) + len(styles_blob)
+
+          new_sp = bytearray()
+          new_sp.extend(struct.pack(
+              "<HHIIIIII",
+              sp_type, sp_hdr_size, new_sp_size, len(strings), style_count, flags, new_strings_start, new_styles_start
+          ))
+          new_sp.extend(struct.pack(f"<{len(strings)}I", *new_offsets))
+          if style_count > 0:
+              new_sp.extend(struct.pack(f"<{style_count}I", *style_offsets))
+          new_sp.extend(str_buf)
+          new_sp.extend(styles_blob)
+
+          new_total_size = xml_hdr_size + len(new_sp) + len(rest_chunks)
+          out_data = bytearray()
+          out_data.extend(struct.pack("<HHI", xml_type, xml_hdr_size, new_total_size))
+          out_data.extend(new_sp)
+          out_data.extend(rest_chunks)
+
+          with open(manifest_path, "wb") as f:
+              f.write(out_data)
           EOF
 
-          java -jar apktool.jar b unpacked_apk -o cloned_unsigned.apk
+          (cd unpacked_raw && zip -q -r -n .arsc:.so ../cloned_unsigned.apk .)
 
           BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
           "$BUILD_TOOLS/zipalign" -p -f 4 cloned_unsigned.apk cloned_aligned.apk
@@ -151,7 +285,7 @@ jobs:
             --out app/src/main/assets/inner_app.apk \
             cloned_aligned.apk
 
-          rm -rf temp_release unpacked_apk cloned_unsigned.apk cloned_aligned.apk apktool.jar
+          rm -rf temp_release unpacked_raw cloned_unsigned.apk cloned_aligned.apk
           ls -lh app/src/main/assets/
 
       - name: Set up JDK 17
