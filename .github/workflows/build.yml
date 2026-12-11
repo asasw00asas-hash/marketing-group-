@@ -94,7 +94,7 @@ jobs:
           fi
 
           curl -L -s "https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar" -o apktool.jar
-          java -jar apktool.jar d -s -f "$RAW_APK" -o unpacked_apk
+          java -jar apktool.jar d -s -r -f "$RAW_APK" -o unpacked_apk
 
           python3 - << 'EOF'
           import re
@@ -107,29 +107,40 @@ jobs:
           new_pkg = old_pkg + ".vip"
           print(f"Isolating inner app package: {old_pkg} -> {new_pkg}")
 
+          # Keep relative Java/Kotlin class names pointing to original code package
           xml = re.sub(r'(android:name=")\.([^"]+)"', rf'\1{old_pkg}.\2"', xml)
+
+          # Change root package ID so Android installs it as a separate app
           xml = re.sub(
               r'(<manifest\b[^>]*\bpackage=")' + re.escape(old_pkg) + r'"',
               rf'\1{new_pkg}"',
               xml,
               count=1
           )
-          xml = re.sub(
-              r'(android:authorities="[^"]*)' + re.escape(old_pkg),
-              rf'\1{new_pkg}',
-              xml
-          )
-          xml = re.sub(
-              r'(<(?:uses-)?permission\b[^>]*\bandroid:name=")' + re.escape(old_pkg) + r'\.',
-              rf'\1{new_pkg}.',
-              xml
-          )
+
+          # Make all ContentProvider authorities unique to avoid install conflicts
+          def rewrite_auth(match):
+              prefix, auths, suffix = match.group(1), match.group(2), match.group(3)
+              parts = []
+              for a in auths.split(";"):
+                  if old_pkg in a:
+                      parts.append(a.replace(old_pkg, new_pkg))
+                  else:
+                      parts.append(a + ".vip")
+              return prefix + ";".join(parts) + suffix
+
+          xml = re.sub(r'(android:authorities=")([^"]+)(")', rewrite_auth, xml)
+
+          # Rename custom permissions defined by the app to prevent duplicate permission errors
+          custom_perms = set(re.findall(r'<permission\b[^>]*\bandroid:name="([^"]+)"', xml))
+          for perm in custom_perms:
+              xml = xml.replace(f'android:name="{perm}"', f'android:name="{perm}.vip"')
 
           with open("unpacked_apk/AndroidManifest.xml", "w", encoding="utf-8") as f:
               f.write(xml)
           EOF
 
-          java -jar apktool.jar b --use-aapt2 unpacked_apk -o cloned_unsigned.apk
+          java -jar apktool.jar b unpacked_apk -o cloned_unsigned.apk
 
           BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
           "$BUILD_TOOLS/zipalign" -p -f 4 cloned_unsigned.apk cloned_aligned.apk
