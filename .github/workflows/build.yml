@@ -417,12 +417,14 @@ jobs:
           rc = bytearray(md[xhs+spsz:])
           add_s = lambda v: strs.index(v) if v in strs else (strs.append(v) or len(strs)-1)
 
-          ns_idx, old_pkg, perms, icon_ids, p_icon, target_cls, cat_offs = -1, None, set(), set(), 0, None, []
+          res_ids, ns_idx, old_pkg, perms, icon_ids, p_icon, target_cls, cat_offs = [], -1, None, set(), set(), 0, None, []
           cur_tag = cur_name = None; in_f = has_m = has_l = False; f_cats = []
           off = 0
           while off < len(rc):
               ct, chs, cs = struct.unpack_from("<HHI", rc, off)
-              if ct == 0x0100:
+              if ct == 0x0180:
+                  res_ids = list(struct.unpack_from(f"<{(cs-8)//4}I", rc, off+8))
+              elif ct == 0x0100:
                   _, ui = struct.unpack_from("<ii", rc, off+16)
                   if 0 <= ui < len(strs) and "res/android" in strs[ui]: ns_idx = ui
               elif ct == 0x0102:
@@ -493,7 +495,7 @@ jobs:
               off += cs
 
           f_attr = lambda n: next((i for i in range(orig_sc) if strs[i] == n), -1)
-          mk_s = lambda ti, al: struct.pack("<HHIiiiiiHHH", 0x0102, 16, 36+len(al)*20, 1, -1, -1, ti, 20, 20, len(al)) + b"\x00"*6 + b"".join(struct.pack("<iiiHBBi", x[0], x[1], x[2], 8, 0, x[3], x[4]) for x in al)
+          mk_s = lambda ti, al: struct.pack("<HHIiiiiHHHHHH", 0x0102, 16, 36+len(al)*20, 1, -1, -1, ti, 20, 20, len(al), 0, 0, 0) + b"".join(struct.pack("<iiiHBBi", x[0], x[1], x[2], 8, 0, x[3], x[4]) for x in al)
           mk_e = lambda ti: struct.pack("<HHIiiii", 0x0103, 16, 24, 1, -1, -1, ti)
 
           a_name, a_lbl, a_ico, a_exp, a_val = f_attr("name"), f_attr("label"), f_attr("icon"), f_attr("exported"), f_attr("value")
@@ -504,6 +506,7 @@ jobs:
           if a_lbl >= 0: act_al.append((ns_idx, a_lbl, idx_lbl, 0x03, idx_lbl))
           if a_ico >= 0 and p_icon: act_al.append((ns_idx, a_ico, -1, 0x01, struct.unpack("<i", struct.pack("<I", p_icon))[0]))
           if a_exp >= 0: act_al.append((ns_idx, a_exp, -1, 0x12, -1))
+          act_al.sort(key=lambda x: res_ids[x[1]] if x[1] < len(res_ids) else 0xFFFFFFFF)
 
           rc[app_end:app_end] = (
               mk_s(t_act, act_al) + mk_s(t_flt, [])
@@ -557,7 +560,7 @@ jobs:
               f.write(struct.pack("<HHII", tt, ths, ths + len(ngsp) + len(pkc), pc) + ngsp + pkc)
           EOF
 
-          (cd merged_apk && zip -q -r -n .arsc:.so ../unified_unsigned.apk .)
+          (cd merged_apk && zip -q -r -n .arsc:.so:.png ../unified_unsigned.apk .)
           BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
           "$BUILD_TOOLS/zipalign" -p -f 4 unified_unsigned.apk unified_aligned.apk
           "$BUILD_TOOLS/apksigner" sign --ks release_gate.keystore --ks-pass pass:android --key-pass pass:android --out final_out/Marketing-Group.apk unified_aligned.apk
