@@ -20,13 +20,13 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Install Vector Icon Renderer
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin python3-pil
+      - name: Install Pillow for HD Icon Rendering
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil
 
-      - name: Generate signing keystore
+      - name: Generate Release Keystore
         run: |
           rm -f release_gate.keystore
-          keytool -genkeypair -noprompt -keystore release_gate.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Marketing Group,O=MarketingGroup,C=EG"
+          keytool -genkeypair -noprompt -keystore release_gate.keystore -storepass marketing2026 -keypass marketing2026 -alias marketing_release -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Marketing Group,OU=Mobile,O=Marketing Group,L=Cairo,C=EG"
 
       - name: Compile Activation Gate DEX
         run: |
@@ -313,7 +313,7 @@ jobs:
           javac -source 1.8 -target 1.8 -classpath "$ANDROID_JAR" -d gate_classes gate_src/com/marketing/gate/ActivationActivity.java
           "$BUILD_TOOLS/d8" --min-api 24 --lib "$ANDROID_JAR" --output gate_dex gate_classes/com/marketing/gate/*.class
 
-      - name: Merge Gate, Name, and Pro Vector Icon into Target APK
+      - name: Merge Gate, Brand Name, and HD F Icon into Target APK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -329,8 +329,8 @@ jobs:
           cp gate_dex/classes.dex "merged_apk/classes${DEX_IDX}.dex"
 
           python3 - << 'EOF'
-          import os, struct, subprocess
-          from PIL import Image
+          import os, struct
+          from PIL import Image, ImageDraw
 
           os.makedirs("merged_apk/res", exist_ok=True)
           out_icon = "merged_apk/res/mg_pro_icon.png"
@@ -340,46 +340,37 @@ jobs:
               Image.open(custom_src).convert("RGBA").resize((512, 512), Image.Resampling.LANCZOS).save(out_icon, "PNG")
               print(f"Applied custom uploaded icon: {custom_src}")
           else:
-              svg = '''<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
-                <defs>
-                  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0%" stop-color="#060913"/>
-                    <stop offset="55%" stop-color="#0D1528"/>
-                    <stop offset="100%" stop-color="#132347"/>
-                  </linearGradient>
-                  <radialGradient id="glow" cx="50%" cy="46%" r="42%">
-                    <stop offset="0%" stop-color="#00D2FF" stop-opacity="0.34"/>
-                    <stop offset="55%" stop-color="#2563EB" stop-opacity="0.14"/>
-                    <stop offset="100%" stop-color="#060913" stop-opacity="0"/>
-                  </radialGradient>
-                  <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
-                    <stop offset="0%" stop-color="#38BDF8"/>
-                    <stop offset="50%" stop-color="#2563EB"/>
-                    <stop offset="100%" stop-color="#0EA5E9"/>
-                  </linearGradient>
-                  <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#16223D"/>
-                    <stop offset="100%" stop-color="#0B1120"/>
-                  </linearGradient>
-                  <linearGradient id="letter" x1="0" y1="0" x2="0.8" y2="1">
-                    <stop offset="0%" stop-color="#FFFFFF"/>
-                    <stop offset="60%" stop-color="#E0F2FE"/>
-                    <stop offset="100%" stop-color="#38BDF8"/>
-                  </linearGradient>
-                  <filter id="sh" x="-20%" y="-20%" width="140%" height="140%">
-                    <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.65"/>
-                  </filter>
-                </defs>
-                <rect width="512" height="512" fill="url(#bg)"/>
-                <circle cx="256" cy="240" r="220" fill="url(#glow)"/>
-                <rect x="116" y="116" width="280" height="280" rx="68" fill="url(#card)" stroke="url(#ring)" stroke-width="5" filter="url(#sh)"/>
-                <path d="M122 184 C122 146 146 122 184 122 L328 122 C366 122 390 146 390 184 L390 210 C320 235 192 235 122 210 Z" fill="#FFFFFF" fill-opacity="0.06"/>
-                <path d="M210 176 H314 L302 208 H246 V242 H296 L285 273 H246 V336 H210 Z" fill="url(#letter)"/>
-              </svg>'''
-              with open("icon_tmp.svg", "w", encoding="utf-8") as f:
-                  f.write(svg)
-              subprocess.run(["rsvg-convert", "-w", "512", "-h", "512", "icon_tmp.svg", "-o", out_icon], check=True)
-              print("Rendered 512x512 vector SVG icon")
+              size = 512
+              W = size * 4
+              img = Image.new("RGBA", (W, W), (10, 22, 40, 255))
+              draw = ImageDraw.Draw(img)
+
+              for y in range(W):
+                  t = y / (W - 1)
+                  draw.line([(0, y), (W, y)], fill=(int(9 + 16*t), int(19 + 46*t), int(38 + 115*t), 255))
+
+              cx, cy = W // 2, int(W * 0.48)
+              for rad in range(int(W * 0.46), 0, -16):
+                  al = int(65 * (1 - rad / (W * 0.46)) ** 2)
+                  draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=(0, 210, 255, al))
+
+              pad = int(W * 0.19)
+              draw.rounded_rectangle(
+                  [pad, pad, W - pad, W - pad],
+                  radius=int(W * 0.13),
+                  fill=(13, 28, 58, 255),
+                  outline=(56, 189, 248, 255),
+                  width=int(W * 0.016),
+              )
+
+              fx0, fx1 = int(W * 0.36), int(W * 0.475)
+              fy0, fy1 = int(W * 0.28), int(W * 0.72)
+              draw.rounded_rectangle([fx0, fy0, fx1, fy1], radius=int(W * 0.015), fill=(255, 255, 255, 255))
+              draw.rounded_rectangle([fx0, fy0, int(W * 0.67), int(W * 0.38)], radius=int(W * 0.015), fill=(255, 255, 255, 255))
+              draw.rounded_rectangle([fx0, int(W * 0.46), int(W * 0.61), int(W * 0.555)], radius=int(W * 0.015), fill=(56, 189, 248, 255))
+
+              img.resize((size, size), Image.Resampling.LANCZOS).save(out_icon, "PNG")
+              print("Rendered 512x512 HD Pillow F icon")
 
           def dec_sp(data, off):
               t, hs, sz, sc, stc, fl, ss, sts = struct.unpack_from("<HHIIIIII", data, off)
@@ -473,7 +464,7 @@ jobs:
                   elif tag in ("activity", "activity-alias"): cur_tag = None
               off += cs
 
-          new_pkg = old_pkg + ".vip"
+          new_pkg = "com.marketinggroup.suite"
           idx_lbl, idx_def = add_s("Marketing Group"), add_s("android.intent.category.DEFAULT")
           for ao in cat_offs:
               _, _, ri, _, _, tt, _ = struct.unpack_from("<iiiHBBi", rc, ao)
@@ -498,8 +489,8 @@ jobs:
                           ov = strs[vi]; nv = ov
                           if tag == "manifest" and an == "package": nv = new_pkg
                           elif an == "name" and ov.startswith(".") and tag in ("application","activity","activity-alias","service","receiver","provider"): nv = old_pkg + ov
-                          elif an == "authorities": nv = ";".join(p.replace(old_pkg, new_pkg) if old_pkg in p else p+".vip" for p in ov.split(";"))
-                          elif an == "name" and tag in ("permission","uses-permission") and ov in perms: nv = ov + ".vip"
+                          elif an == "authorities": nv = ";".join(p.replace(old_pkg, new_pkg) if old_pkg in p else p+".mg" for p in ov.split(";"))
+                          elif an == "name" and tag in ("permission","uses-permission") and ov in perms: nv = ov + ".mg"
                           if nv != ov:
                               nvi = add_s(nv)
                               if ri >= 0: struct.pack_into("<i", rc, ao+8, nvi)
@@ -577,7 +568,7 @@ jobs:
           (cd merged_apk && zip -q -r -n .arsc:.so:.png ../unified_unsigned.apk .)
           BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
           "$BUILD_TOOLS/zipalign" -p -f 4 unified_unsigned.apk unified_aligned.apk
-          "$BUILD_TOOLS/apksigner" sign --ks release_gate.keystore --ks-pass pass:android --key-pass pass:android --out final_out/Marketing-Group.apk unified_aligned.apk
+          "$BUILD_TOOLS/apksigner" sign --ks release_gate.keystore --ks-pass pass:marketing2026 --key-pass pass:marketing2026 --out final_out/Marketing-Group.apk unified_aligned.apk
           ls -lh final_out/Marketing-Group.apk
 
       - name: Upload Unified Single APK
