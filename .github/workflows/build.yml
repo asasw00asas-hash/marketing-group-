@@ -23,969 +23,548 @@ jobs:
       - name: Generate signing keystore
         run: |
           rm -f release_gate.keystore
-          keytool -genkeypair -noprompt \
-            -keystore release_gate.keystore \
-            -storepass android \
-            -keypass android \
-            -alias androiddebugkey \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Marketing Group,O=MarketingGroup,C=EG"
+          keytool -genkeypair -noprompt -keystore release_gate.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Marketing Group,O=MarketingGroup,C=EG"
 
-      - name: Compile standalone Activation Gate DEX
+      - name: Compile Activation Gate DEX
         run: |
           mkdir -p gate_src/com/marketing/gate gate_classes gate_dex
           cat << 'EOF' > gate_src/com/marketing/gate/ActivationActivity.java
           package com.marketing.gate;
 
           import android.app.Activity;
-          import android.content.ClipData;
-          import android.content.ClipboardManager;
-          import android.content.Context;
-          import android.content.Intent;
-          import android.content.SharedPreferences;
-          import android.content.pm.ActivityInfo;
-          import android.content.pm.PackageManager;
-          import android.graphics.Color;
-          import android.graphics.Typeface;
+          import android.content.*;
+          import android.content.pm.*;
+          import android.graphics.*;
           import android.graphics.drawable.GradientDrawable;
           import android.net.Uri;
           import android.os.Bundle;
           import android.provider.Settings;
           import android.text.InputType;
           import android.util.TypedValue;
-          import android.view.Gravity;
-          import android.view.View;
-          import android.widget.Button;
-          import android.widget.EditText;
-          import android.widget.LinearLayout;
-          import android.widget.ProgressBar;
-          import android.widget.ScrollView;
-          import android.widget.TextView;
-          import android.widget.Toast;
-
+          import android.view.*;
+          import android.widget.*;
           import org.json.JSONObject;
-
-          import java.io.BufferedReader;
-          import java.io.InputStreamReader;
-          import java.net.HttpURLConnection;
-          import java.net.URL;
-          import java.net.URLEncoder;
+          import java.io.*;
+          import java.net.*;
           import java.security.MessageDigest;
           import java.util.UUID;
 
           public class ActivationActivity extends Activity {
-
               private static final String SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyNx7gUaBhtsdQ-zF1T38Ym33gWGOFZBeFnjDbEFlM_e6LJEM_2kaxFAhVktkSs96VY/exec";
-              private static final String PREFS_NAME = "mg_gate_prefs";
-              private static final String KEY_HWID = "saved_hwid";
-              private static final String KEY_LICENSE = "saved_license_key";
-
+              private static final String PREFS = "mg_gate_prefs";
               private EditText codeInput;
               private Button activateBtn;
               private ProgressBar loader;
               private LinearLayout errorCard;
               private TextView errorText;
-              private String deviceHwid;
-              private String targetMainActivity;
+              private String hwid, targetActivity = "";
 
               @Override
-              protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
-
-                  targetMainActivity = resolveTargetActivity();
-                  deviceHwid = getOrCreateHwid();
-
-                  buildUi();
-
-                  SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-                  String savedKey = prefs.getString(KEY_LICENSE, "");
-                  if (savedKey != null && !savedKey.trim().isEmpty()) {
-                      codeInput.setText(savedKey);
-                      verifyKeyAsync(savedKey.trim(), true);
-                  }
-              }
-
-              private String resolveTargetActivity() {
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
                   try {
                       ActivityInfo ai = getPackageManager().getActivityInfo(getComponentName(), PackageManager.GET_META_DATA);
-                      if (ai.metaData != null) {
-                          String target = ai.metaData.getString("target_main_activity");
-                          if (target != null && !target.isEmpty()) {
-                              return target;
-                          }
-                      }
-                  } catch (Exception ignored) {
+                      if (ai.metaData != null) targetActivity = ai.metaData.getString("target_main_activity", "");
+                  } catch (Exception ignored) {}
+
+                  SharedPreferences p = getSharedPreferences(PREFS, MODE_PRIVATE);
+                  hwid = p.getString("hwid", "");
+                  if (hwid.length() != 24) {
+                      String raw = "";
+                      try { raw = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID); } catch (Exception ignored) {}
+                      if (raw == null || raw.isEmpty()) raw = UUID.randomUUID().toString();
+                      hwid = sha256(raw + "_MG_VIP");
+                      p.edit().putString("hwid", hwid).apply();
                   }
-                  return "";
+
+                  buildUi();
+                  String saved = p.getString("key", "");
+                  if (!saved.trim().isEmpty()) {
+                      codeInput.setText(saved);
+                      verify(saved.trim(), true);
+                  }
               }
 
-              private String getOrCreateHwid() {
-                  SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-                  String existing = prefs.getString(KEY_HWID, "");
-                  if (existing != null && existing.length() == 24) {
-                      return existing;
-                  }
-                  String raw = "";
+              private String sha256(String s) {
                   try {
-                      raw = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
-                  } catch (Exception ignored) {
-                  }
-                  if (raw == null || raw.isEmpty()) {
-                      raw = UUID.randomUUID().toString();
-                  }
-                  String hwid = sha256Upper24(raw + "_MG_VIP");
-                  prefs.edit().putString(KEY_HWID, hwid).apply();
-                  return hwid;
-              }
-
-              private String sha256Upper24(String input) {
-                  try {
-                      MessageDigest md = MessageDigest.getInstance("SHA-256");
-                      byte[] digest = md.digest(input.getBytes("UTF-8"));
+                      byte[] d = MessageDigest.getInstance("SHA-256").digest(s.getBytes("UTF-8"));
                       StringBuilder sb = new StringBuilder();
-                      for (byte b : digest) {
-                          sb.append(String.format("%02X", b));
-                      }
+                      for (byte x : d) sb.append(String.format("%02X", x));
                       return sb.substring(0, 24);
                   } catch (Exception e) {
                       return UUID.randomUUID().toString().replace("-", "").toUpperCase().substring(0, 24);
                   }
               }
 
-              private int dp(int value) {
-                  return (int) TypedValue.applyDimension(
-                          TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()
-                  );
+              private int dp(int v) {
+                  return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics());
               }
 
-              private GradientDrawable roundBox(int fillColor, int strokeColor, int radiusDp) {
-                  GradientDrawable gd = new GradientDrawable();
-                  gd.setColor(fillColor);
-                  gd.setCornerRadius(dp(radiusDp));
-                  if (strokeColor != 0) {
-                      gd.setStroke(dp(1), strokeColor);
-                  }
-                  return gd;
-              }
-
-              private GradientDrawable gradientButton(int startColor, int endColor, int radiusDp) {
-                  GradientDrawable gd = new GradientDrawable(
-                          GradientDrawable.Orientation.LEFT_RIGHT,
-                          new int[]{startColor, endColor}
-                  );
-                  gd.setCornerRadius(dp(radiusDp));
-                  return gd;
+              private GradientDrawable box(int c1, int c2, int stroke, int r) {
+                  GradientDrawable g = (c1 == c2) ? new GradientDrawable() : new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[]{c1, c2});
+                  if (c1 == c2) g.setColor(c1);
+                  g.setCornerRadius(dp(r));
+                  if (stroke != 0) g.setStroke(dp(1), stroke);
+                  return g;
               }
 
               private void buildUi() {
-                  ScrollView scroll = new ScrollView(this);
-                  scroll.setFillViewport(true);
-                  scroll.setBackgroundColor(Color.parseColor("#0B0F19"));
+                  ScrollView sc = new ScrollView(this);
+                  sc.setFillViewport(true);
+                  sc.setBackgroundColor(Color.parseColor("#0B0F19"));
 
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
                   root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
                   root.setPadding(dp(18), dp(24), dp(18), dp(24));
                   root.setGravity(Gravity.CENTER_HORIZONTAL);
-                  scroll.addView(root);
+                  sc.addView(root);
 
-                  TextView logoBadge = new TextView(this);
-                  logoBadge.setText("F");
-                  logoBadge.setTextColor(Color.WHITE);
-                  logoBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
-                  logoBadge.setTypeface(Typeface.DEFAULT_BOLD);
-                  logoBadge.setGravity(Gravity.CENTER);
-                  logoBadge.setBackground(gradientButton(Color.parseColor("#2563EB"), Color.parseColor("#00D2FF"), 18));
-                  LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(64), dp(64));
-                  badgeLp.bottomMargin = dp(10);
-                  root.addView(logoBadge, badgeLp);
+                  TextView logo = new TextView(this);
+                  logo.setText("F");
+                  logo.setTextColor(Color.WHITE);
+                  logo.setTextSize(28);
+                  logo.setTypeface(Typeface.DEFAULT_BOLD);
+                  logo.setGravity(Gravity.CENTER);
+                  logo.setBackground(box(Color.parseColor("#2563EB"), Color.parseColor("#00D2FF"), 0, 18));
+                  LinearLayout.LayoutParams lpLogo = new LinearLayout.LayoutParams(dp(64), dp(64));
+                  lpLogo.bottomMargin = dp(10);
+                  root.addView(logo, lpLogo);
 
-                  TextView title = new TextView(this);
-                  title.setText("Marketing Group");
-                  title.setTextColor(Color.parseColor("#F8FAFC"));
-                  title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
-                  title.setTypeface(Typeface.DEFAULT_BOLD);
-                  title.setGravity(Gravity.CENTER);
-                  root.addView(title);
+                  TextView t1 = new TextView(this);
+                  t1.setText("Marketing Group");
+                  t1.setTextColor(Color.parseColor("#F8FAFC"));
+                  t1.setTextSize(22);
+                  t1.setTypeface(Typeface.DEFAULT_BOLD);
+                  t1.setGravity(Gravity.CENTER);
+                  root.addView(t1);
 
-                  TextView subtitle = new TextView(this);
-                  subtitle.setText("بوابة تفعيل الاشتراك الذكية");
-                  subtitle.setTextColor(Color.parseColor("#94A3B8"));
-                  subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                  subtitle.setGravity(Gravity.CENTER);
-                  LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  subLp.bottomMargin = dp(20);
-                  root.addView(subtitle, subLp);
+                  TextView t2 = new TextView(this);
+                  t2.setText("بوابة تفعيل الاشتراك الذكية");
+                  t2.setTextColor(Color.parseColor("#94A3B8"));
+                  t2.setTextSize(14);
+                  t2.setGravity(Gravity.CENTER);
+                  LinearLayout.LayoutParams lpSub = new LinearLayout.LayoutParams(-2, -2);
+                  lpSub.bottomMargin = dp(20);
+                  root.addView(t2, lpSub);
 
-                  LinearLayout hwidCard = new LinearLayout(this);
-                  hwidCard.setOrientation(LinearLayout.VERTICAL);
-                  hwidCard.setBackground(roundBox(Color.parseColor("#111827"), Color.parseColor("#1F2937"), 16));
-                  hwidCard.setPadding(dp(16), dp(16), dp(16), dp(16));
-                  LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  cardLp.bottomMargin = dp(14);
-                  root.addView(hwidCard, cardLp);
+                  LinearLayout.LayoutParams lpCard = new LinearLayout.LayoutParams(-1, -2);
+                  lpCard.bottomMargin = dp(14);
 
-                  TextView hwidTitle = new TextView(this);
-                  hwidTitle.setText("معرّف الجهاز الفريد (HWID)");
-                  hwidTitle.setTextColor(Color.parseColor("#E2E8F0"));
-                  hwidTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-                  hwidTitle.setTypeface(Typeface.DEFAULT_BOLD);
-                  hwidCard.addView(hwidTitle);
+                  LinearLayout c1 = new LinearLayout(this);
+                  c1.setOrientation(LinearLayout.VERTICAL);
+                  c1.setBackground(box(Color.parseColor("#111827"), Color.parseColor("#111827"), Color.parseColor("#1F2937"), 16));
+                  c1.setPadding(dp(16), dp(16), dp(16), dp(16));
+                  root.addView(c1, lpCard);
 
-                  TextView hwidDesc = new TextView(this);
-                  hwidDesc.setText("أرسل هذا المعرّف للمطور لتوليد كود التفعيل الخاص بجهازك");
-                  hwidDesc.setTextColor(Color.parseColor("#94A3B8"));
-                  hwidDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                  LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  descLp.topMargin = dp(4);
-                  descLp.bottomMargin = dp(10);
-                  hwidCard.addView(hwidDesc, descLp);
+                  TextView hTitle = new TextView(this);
+                  hTitle.setText("معرّف الجهاز الفريد (HWID)");
+                  hTitle.setTextColor(Color.parseColor("#E2E8F0"));
+                  hTitle.setTextSize(15);
+                  hTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                  c1.addView(hTitle);
 
-                  LinearLayout hwidRow = new LinearLayout(this);
-                  hwidRow.setOrientation(LinearLayout.HORIZONTAL);
-                  hwidRow.setGravity(Gravity.CENTER_VERTICAL);
-                  hwidRow.setBackground(roundBox(Color.parseColor("#0F172A"), Color.parseColor("#334155"), 12));
-                  hwidRow.setPadding(dp(12), dp(8), dp(10), dp(8));
-                  hwidCard.addView(hwidRow);
+                  LinearLayout hRow = new LinearLayout(this);
+                  hRow.setOrientation(LinearLayout.HORIZONTAL);
+                  hRow.setGravity(Gravity.CENTER_VERTICAL);
+                  hRow.setBackground(box(Color.parseColor("#0F172A"), Color.parseColor("#0F172A"), Color.parseColor("#334155"), 12));
+                  hRow.setPadding(dp(12), dp(8), dp(10), dp(8));
+                  LinearLayout.LayoutParams lpRow = new LinearLayout.LayoutParams(-1, -2);
+                  lpRow.topMargin = dp(8);
+                  c1.addView(hRow, lpRow);
 
-                  TextView hwidValue = new TextView(this);
-                  hwidValue.setText(deviceHwid);
-                  hwidValue.setTextColor(Color.parseColor("#38BDF8"));
-                  hwidValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-                  hwidValue.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-                  LinearLayout.LayoutParams valLp = new LinearLayout.LayoutParams(
-                          0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-                  hwidRow.addView(hwidValue, valLp);
+                  TextView hVal = new TextView(this);
+                  hVal.setText(hwid);
+                  hVal.setTextColor(Color.parseColor("#38BDF8"));
+                  hVal.setTextSize(13);
+                  hVal.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                  hRow.addView(hVal, new LinearLayout.LayoutParams(0, -2, 1f));
 
                   Button copyBtn = new Button(this);
                   copyBtn.setText("نسخ");
                   copyBtn.setTextColor(Color.WHITE);
-                  copyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-                  copyBtn.setBackground(roundBox(Color.parseColor("#1D4ED8"), 0, 10));
+                  copyBtn.setBackground(box(Color.parseColor("#1D4ED8"), Color.parseColor("#1D4ED8"), 0, 10));
                   copyBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
                   copyBtn.setOnClickListener(v -> {
-                      ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                      ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                       if (cm != null) {
-                          cm.setPrimaryClip(ClipData.newPlainText("HWID", deviceHwid));
+                          cm.setPrimaryClip(ClipData.newPlainText("HWID", hwid));
                           Toast.makeText(this, "تم نسخ معرّف الجهاز", Toast.LENGTH_SHORT).show();
                       }
                   });
-                  hwidRow.addView(copyBtn);
+                  hRow.addView(copyBtn);
 
-                  LinearLayout actCard = new LinearLayout(this);
-                  actCard.setOrientation(LinearLayout.VERTICAL);
-                  actCard.setBackground(roundBox(Color.parseColor("#111827"), Color.parseColor("#1F2937"), 16));
-                  actCard.setPadding(dp(16), dp(16), dp(16), dp(16));
-                  root.addView(actCard, cardLp);
-
-                  TextView actTitle = new TextView(this);
-                  actTitle.setText("تفعيل الاشتراك");
-                  actTitle.setTextColor(Color.parseColor("#E2E8F0"));
-                  actTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-                  actTitle.setTypeface(Typeface.DEFAULT_BOLD);
-                  LinearLayout.LayoutParams actTitleLp = new LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  actTitleLp.bottomMargin = dp(10);
-                  actCard.addView(actTitle, actTitleLp);
+                  LinearLayout c2 = new LinearLayout(this);
+                  c2.setOrientation(LinearLayout.VERTICAL);
+                  c2.setBackground(box(Color.parseColor("#111827"), Color.parseColor("#111827"), Color.parseColor("#1F2937"), 16));
+                  c2.setPadding(dp(16), dp(16), dp(16), dp(16));
+                  root.addView(c2, lpCard);
 
                   codeInput = new EditText(this);
-                  codeInput.setHint("أدخل كود التفعيل هنا (مثال: PRO-XXXX)");
+                  codeInput.setHint("أدخل كود التفعيل هنا");
                   codeInput.setHintTextColor(Color.parseColor("#64748B"));
                   codeInput.setTextColor(Color.WHITE);
-                  codeInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
                   codeInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
                   codeInput.setSingleLine(true);
                   codeInput.setGravity(Gravity.CENTER);
-                  codeInput.setBackground(roundBox(Color.parseColor("#0F172A"), Color.parseColor("#334155"), 12));
+                  codeInput.setBackground(box(Color.parseColor("#0F172A"), Color.parseColor("#0F172A"), Color.parseColor("#334155"), 12));
                   codeInput.setPadding(dp(14), dp(13), dp(14), dp(13));
-                  LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                  inputLp.bottomMargin = dp(12);
-                  actCard.addView(codeInput, inputLp);
+                  LinearLayout.LayoutParams lpIn = new LinearLayout.LayoutParams(-1, -2);
+                  lpIn.bottomMargin = dp(12);
+                  c2.addView(codeInput, lpIn);
 
                   activateBtn = new Button(this);
                   activateBtn.setText("تفعيل وتشغيل التطبيق");
                   activateBtn.setTextColor(Color.WHITE);
-                  activateBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                  activateBtn.setTextSize(15);
                   activateBtn.setTypeface(Typeface.DEFAULT_BOLD);
-                  activateBtn.setBackground(gradientButton(Color.parseColor("#2563EB"), Color.parseColor("#0284C7"), 12));
+                  activateBtn.setBackground(box(Color.parseColor("#2563EB"), Color.parseColor("#0284C7"), 0, 12));
                   activateBtn.setPadding(dp(14), dp(13), dp(14), dp(13));
                   activateBtn.setOnClickListener(v -> {
-                      String entered = codeInput.getText().toString().trim();
-                      if (entered.isEmpty()) {
-                          showError("يرجى إدخال كود التفعيل أولاً.");
-                          return;
-                      }
-                      verifyKeyAsync(entered, false);
+                      String k = codeInput.getText().toString().trim();
+                      if (k.isEmpty()) showErr("يرجى إدخال كود التفعيل أولاً.");
+                      else verify(k, false);
                   });
-                  actCard.addView(activateBtn);
+                  c2.addView(activateBtn);
 
                   loader = new ProgressBar(this);
                   loader.setVisibility(View.GONE);
-                  LinearLayout.LayoutParams loaderLp = new LinearLayout.LayoutParams(dp(32), dp(32));
-                  loaderLp.gravity = Gravity.CENTER_HORIZONTAL;
-                  loaderLp.topMargin = dp(12);
-                  actCard.addView(loader, loaderLp);
+                  LinearLayout.LayoutParams lpLd = new LinearLayout.LayoutParams(dp(30), dp(30));
+                  lpLd.gravity = Gravity.CENTER_HORIZONTAL;
+                  lpLd.topMargin = dp(10);
+                  c2.addView(loader, lpLd);
 
                   errorCard = new LinearLayout(this);
-                  errorCard.setOrientation(LinearLayout.VERTICAL);
-                  errorCard.setBackground(roundBox(Color.parseColor("#2A1215"), Color.parseColor("#EF4444"), 14));
+                  errorCard.setBackground(box(Color.parseColor("#2A1215"), Color.parseColor("#2A1215"), Color.parseColor("#EF4444"), 14));
                   errorCard.setPadding(dp(14), dp(14), dp(14), dp(14));
                   errorCard.setVisibility(View.GONE);
-                  root.addView(errorCard, cardLp);
+                  root.addView(errorCard, lpCard);
 
                   errorText = new TextView(this);
                   errorText.setTextColor(Color.parseColor("#FCA5A5"));
-                  errorText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                  errorText.setTextSize(13);
                   errorCard.addView(errorText);
 
-                  Button waBtn = new Button(this);
-                  waBtn.setText("تواصل لطلب أو تجديد الاشتراك عبر واتساب");
-                  waBtn.setTextColor(Color.WHITE);
-                  waBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                  waBtn.setTypeface(Typeface.DEFAULT_BOLD);
-                  waBtn.setBackground(gradientButton(Color.parseColor("#25D366"), Color.parseColor("#128C7E"), 12));
-                  waBtn.setPadding(dp(14), dp(13), dp(14), dp(13));
-                  waBtn.setOnClickListener(v -> {
-                      try {
-                          startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/")));
-                      } catch (Exception ignored) {
-                      }
+                  Button wa = new Button(this);
+                  wa.setText("تواصل لطلب أو تجديد الاشتراك عبر واتساب");
+                  wa.setTextColor(Color.WHITE);
+                  wa.setTypeface(Typeface.DEFAULT_BOLD);
+                  wa.setBackground(box(Color.parseColor("#25D366"), Color.parseColor("#128C7E"), 0, 12));
+                  wa.setPadding(dp(14), dp(13), dp(14), dp(13));
+                  wa.setOnClickListener(v -> {
+                      try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/"))); } catch (Exception ignored) {}
                   });
-                  root.addView(waBtn);
-
-                  setContentView(scroll);
+                  root.addView(wa);
+                  setContentView(sc);
               }
 
-              private void setLoading(boolean loading) {
-                  loader.setVisibility(loading ? View.VISIBLE : View.GONE);
-                  activateBtn.setEnabled(!loading);
-                  activateBtn.setAlpha(loading ? 0.6f : 1.0f);
-                  if (loading) {
-                      errorCard.setVisibility(View.GONE);
-                  }
-              }
+              private void showErr(String m) { errorText.setText(m); errorCard.setVisibility(View.VISIBLE); }
 
-              private void showError(String msg) {
-                  errorText.setText(msg);
-                  errorCard.setVisibility(View.VISIBLE);
-              }
-
-              private void launchMergedTargetApp() {
-                  if (targetMainActivity == null || targetMainActivity.isEmpty()) {
-                      showError("تم تفعيل الكود بنجاح، ولكن لم يتم العثور على الواجهة الداخلية للتشغيل.");
-                      return;
-                  }
-                  try {
-                      Intent intent = new Intent();
-                      intent.setClassName(getPackageName(), targetMainActivity);
-                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-                      startActivity(intent);
-                      finish();
-                  } catch (Exception e) {
-                      showError("خطأ أثناء تشغيل الواجهة الداخلية: " + e.getMessage());
-                  }
-              }
-
-              private void verifyKeyAsync(final String licenseKey, final boolean silentStartup) {
-                  runOnUiThread(() -> setLoading(true));
+              private void verify(String key, boolean silent) {
+                  runOnUiThread(() -> { loader.setVisibility(View.VISIBLE); activateBtn.setEnabled(false); errorCard.setVisibility(View.GONE); });
                   new Thread(() -> {
                       try {
-                          String queryUrl = SCRIPT_URL
-                                  + "?action=verify&key=" + URLEncoder.encode(licenseKey, "UTF-8")
-                                  + "&hwid=" + URLEncoder.encode(deviceHwid, "UTF-8");
-
-                          String body = fetchWithRedirects(queryUrl, 6);
-                          JSONObject obj = new JSONObject(body);
-                          String status = obj.optString("status", "");
-
-                          if ("valid".equalsIgnoreCase(status)) {
-                              getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                                      .edit()
-                                      .putString(KEY_LICENSE, licenseKey)
-                                      .apply();
-                              runOnUiThread(() -> {
-                                  setLoading(false);
-                                  Toast.makeText(this, "تم التفعيل بنجاح", Toast.LENGTH_SHORT).show();
-                                  launchMergedTargetApp();
-                              });
-                          } else {
-                              getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                                      .edit()
-                                      .remove(KEY_LICENSE)
-                                      .apply();
-                              String reason = obj.optString("reason", "unknown");
-                              String arabicMsg = mapReasonToArabic(reason);
-                              runOnUiThread(() -> {
-                                  setLoading(false);
-                                  if (!silentStartup) {
-                                      showError(arabicMsg);
-                                  }
-                              });
+                          String u = SCRIPT_URL + "?action=verify&key=" + URLEncoder.encode(key, "UTF-8") + "&hwid=" + URLEncoder.encode(hwid, "UTF-8");
+                          for (int i = 0; i < 6; i++) {
+                              HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
+                              c.setInstanceFollowRedirects(false);
+                              c.setConnectTimeout(15000);
+                              int code = c.getResponseCode();
+                              if (code >= 301 && code <= 308) { u = c.getHeaderField("Location"); c.disconnect(); continue; }
+                              BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+                              StringBuilder sb = new StringBuilder(); String ln;
+                              while ((ln = r.readLine()) != null) sb.append(ln);
+                              r.close(); c.disconnect();
+                              JSONObject j = new JSONObject(sb.toString());
+                              if ("valid".equalsIgnoreCase(j.optString("status"))) {
+                                  getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("key", key).apply();
+                                  runOnUiThread(() -> {
+                                      Intent it = new Intent();
+                                      it.setClassName(getPackageName(), targetActivity);
+                                      it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                                      startActivity(it);
+                                      finish();
+                                  });
+                              } else {
+                                  getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("key").apply();
+                                  String rs = j.optString("reason", "invalid");
+                                  runOnUiThread(() -> {
+                                      loader.setVisibility(View.GONE); activateBtn.setEnabled(true);
+                                      if (!silent) showErr("الكود غير صالح (" + rs + ").");
+                                  });
+                              }
+                              return;
                           }
                       } catch (Exception e) {
                           runOnUiThread(() -> {
-                              setLoading(false);
-                              if (!silentStartup) {
-                                  showError("تعذر الاتصال بالسيرفر، تأكد من اتصال الإنترنت وحاول مرة أخرى.");
-                              }
+                              loader.setVisibility(View.GONE); activateBtn.setEnabled(true);
+                              if (!silent) showErr("تعذر الاتصال بالسيرفر.");
                           });
                       }
                   }).start();
               }
-
-              private String fetchWithRedirects(String urlStr, int maxRedirects) throws Exception {
-                  String current = urlStr;
-                  for (int i = 0; i <= maxRedirects; i++) {
-                      HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
-                      conn.setInstanceFollowRedirects(false);
-                      conn.setRequestMethod("GET");
-                      conn.setConnectTimeout(15000);
-                      conn.setReadTimeout(15000);
-                      int code = conn.getResponseCode();
-                      if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                          String nextLoc = conn.getHeaderField("Location");
-                          conn.disconnect();
-                          if (nextLoc == null || nextLoc.isEmpty()) {
-                              throw new Exception("Redirect without Location");
-                          }
-                          current = nextLoc;
-                          continue;
-                      }
-                      BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
-                      StringBuilder sb = new StringBuilder();
-                      String line;
-                      while ((line = reader.readLine()) != null) {
-                          sb.append(line);
-                      }
-                      reader.close();
-                      conn.disconnect();
-                      return sb.toString();
-                  }
-                  throw new Exception("Too many redirects");
-              }
-
-              private String mapReasonToArabic(String reason) {
-                  switch (reason) {
-                      case "not_found":
-                          return "لم يتم العثور على الكود في السيرفر (not_found). تأكد من صحة الكود.";
-                      case "expired":
-                          return "انتهت صلاحية هذا الاشتراك (expired). يرجى التواصل للتجديد.";
-                      case "frozen":
-                          return "تم تجميد هذا الكود من الإدارة (frozen).";
-                      case "hwid_mismatch":
-                          return "هذا الكود مفعّل مسبقاً على جهاز آخر (hwid_mismatch).";
-                      default:
-                          return "الكود غير صالح (" + reason + ").";
-                  }
-              }
           }
           EOF
-
           ANDROID_JAR=$(ls -d $ANDROID_HOME/platforms/android-*/android.jar | sort -V | tail -n 1)
           BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
-
           javac -source 1.8 -target 1.8 -classpath "$ANDROID_JAR" -d gate_classes gate_src/com/marketing/gate/ActivationActivity.java
           "$BUILD_TOOLS/d8" --min-api 24 --lib "$ANDROID_JAR" --output gate_dex gate_classes/com/marketing/gate/*.class
-          ls -lh gate_dex/classes.dex
 
-      - name: Merge Activation Gate, Brand Name, and Custom F Icon into Target APK
+      - name: Merge Gate, Name, and Custom F Icon into Target APK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p temp_release merged_apk final_out
           gh release download v1.0 -D temp_release/
-          for f in temp_release/*.zip; do
-            if [ -e "$f" ]; then
-              unzip -o "$f" -d temp_release/
-            fi
-          done
-
+          for f in temp_release/*.zip; do [ -e "$f" ] && unzip -o "$f" -d temp_release/; done
           RAW_APK=$(find temp_release -name "*.apk" | head -n 1)
-          if [ -z "$RAW_APK" ]; then
-            echo "ERROR: No APK found in release v1.0"
-            exit 1
-          fi
-
           unzip -q "$RAW_APK" -d merged_apk
           rm -rf merged_apk/META-INF
 
           DEX_IDX=2
-          while [ -f "merged_apk/classes${DEX_IDX}.dex" ]; do
-            DEX_IDX=$((DEX_IDX + 1))
-          done
+          while [ -f "merged_apk/classes${DEX_IDX}.dex" ]; do DEX_IDX=$((DEX_IDX + 1)); done
           cp gate_dex/classes.dex "merged_apk/classes${DEX_IDX}.dex"
-          echo "Injected Activation Gate as classes${DEX_IDX}.dex"
 
-          # Generate high-craft anti-aliased 256x256 "F" luxury icon PNG
           python3 - << 'EOF'
           import math, os, struct, zlib
 
-          def render_luxury_f_icon(out_size=256):
-              ss = 2
-              w = out_size * ss
-              rows = []
-
-              def clamp(v, lo=0, hi=255):
-                  return lo if v < lo else (hi if v > hi else int(v))
-
-              def in_f_shape(nx, ny):
-                  # Sleek geometric chamfered "F" monogram
-                  stem_l, stem_r = 0.34, 0.47
-                  top_y0, top_y1 = 0.23, 0.35
-                  mid_y0, mid_y1 = 0.45, 0.56
-                  bot_y = 0.77
-                  top_r = 0.70
-                  mid_r = 0.62
-
-                  # Main vertical stem with subtle top-left bevel
-                  if stem_l <= nx <= stem_r and top_y0 <= ny <= bot_y:
-                      if (nx - stem_l) + (ny - top_y0) >= 0.035:
-                          return True
-                  # Top horizontal bar with 45-degree modern cut on right end
-                  if stem_l <= nx <= top_r and top_y0 <= ny <= top_y1:
-                      if nx + (ny - top_y0) * 0.55 <= top_r:
-                          return True
-                  # Middle horizontal bar with matching 45-degree cut
-                  if stem_l <= nx <= mid_r and mid_y0 <= ny <= mid_y1:
-                      if nx + (ny - mid_y0) * 0.55 <= mid_r:
-                          return True
-                  return False
-
-              # Precompute supersampled buffer
+          def make_icon(sz=256):
+              ss, w = 2, sz * 2
               buf = bytearray(w * w * 4)
               idx = 0
               for py in range(w):
                   ny = (py + 0.5) / w
-                  dy = ny - 0.45
                   for px in range(w):
                       nx = (px + 0.5) / w
-                      dx = nx - 0.50
-                      dist_center = math.sqrt(dx * dx + dy * dy)
-
-                      # Base luxury dark navy-obsidian diagonal gradient + radial glow
+                      d = math.hypot(nx - 0.5, ny - 0.45)
                       t = 0.55 * nx + 0.45 * ny
-                      glow = max(0.0, 1.0 - dist_center * 1.9)
-                      glow = glow * glow
-
-                      r = 8 + 14 * t + 26 * glow
-                      g = 14 + 28 * t + 74 * glow
-                      b = 30 + 62 * t + 165 * glow
-
-                      # Subtle inner metallic-blue frame ring
-                      edge_dist = min(nx, 1.0 - nx, ny, 1.0 - ny)
-                      if 0.025 <= edge_dist <= 0.042:
-                          ring_t = 0.5 * nx + 0.5 * (1.0 - ny)
-                          r = r * 0.35 + (29 + 10 * ring_t) * 0.65
-                          g = g * 0.35 + (78 + 132 * ring_t) * 0.65
-                          b = b * 0.35 + (216 + 39 * ring_t) * 0.65
-
-                      # Drop shadow under the "F"
-                      if in_f_shape(nx - 0.016, ny - 0.022):
-                          r *= 0.25
-                          g *= 0.25
-                          b *= 0.35
-
-                      # Foreground "F" monogram in crisp white-to-electric-cyan gradient
-                      if in_f_shape(nx, ny):
+                      g = max(0.0, 1.0 - d * 1.9) ** 2
+                      r, gr, b = 8 + 14*t + 26*g, 14 + 28*t + 74*g, 30 + 62*t + 165*g
+                      if 0.025 <= min(nx, 1-nx, ny, 1-ny) <= 0.042:
+                          r, gr, b = r*0.35 + 22, gr*0.35 + 90, b*0.35 + 155
+                      in_f = (0.34 <= nx <= 0.47 and 0.23 <= ny <= 0.77) or (0.34 <= nx <= 0.70 - (ny-0.23)*0.55 and 0.23 <= ny <= 0.35) or (0.34 <= nx <= 0.62 - (ny-0.45)*0.55 and 0.45 <= ny <= 0.56)
+                      if in_f:
                           ft = min(1.0, max(0.0, (ny - 0.23) / 0.54))
-                          r = 255 * (1.0 - ft) + 56 * ft
-                          g = 255 * (1.0 - ft) + 218 * ft
-                          b = 255 * (1.0 - ft) + 255 * ft
-
-                      buf[idx] = clamp(r)
-                      buf[idx + 1] = clamp(g)
-                      buf[idx + 2] = clamp(b)
-                      buf[idx + 3] = 255
+                          r, gr, b = 255*(1-ft) + 56*ft, 255*(1-ft) + 218*ft, 255
+                      buf[idx:idx+4] = bytes((min(255, int(r)), min(255, int(gr)), min(255, int(b)), 255))
                       idx += 4
-
-              # Downsample 2x2 for smooth anti-aliasing
-              for y in range(out_size):
+              rows = []
+              for y in range(sz):
                   row = bytearray([0])
-                  y0 = y * ss
-                  for x in range(out_size):
-                      x0 = x * ss
+                  for x in range(sz):
                       sr = sg = sb = 0
-                      for sy in range(ss):
-                          base = ((y0 + sy) * w + x0) * 4
-                          for sx in range(ss):
-                              p = base + sx * 4
-                              sr += buf[p]
-                              sg += buf[p + 1]
-                              sb += buf[p + 2]
-                      row.extend((sr // 4, sg // 4, sb // 4, 255))
+                      for sy in range(2):
+                          for sx in range(2):
+                              p = ((y*2+sy)*w + (x*2+sx))*4
+                              sr += buf[p]; sg += buf[p+1]; sb += buf[p+2]
+                      row.extend((sr//4, sg//4, sb//4, 255))
                   rows.append(bytes(row))
-
               raw = b"".join(rows)
-              def chunk(tag, data):
-                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-
-              ihdr = struct.pack(">IIBBBBB", out_size, out_size, 8, 6, 0, 0, 0)
-              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+              chk = lambda tag, d: struct.pack(">I", len(d)) + tag + d + struct.pack(">I", zlib.crc32(tag + d) & 0xFFFFFFFF)
+              return b"\x89PNG\r\n\x1a\n" + chk(b"IHDR", struct.pack(">IIBBBBB", sz, sz, 8, 6, 0, 0, 0)) + chk(b"IDAT", zlib.compress(raw, 9)) + chk(b"IEND", b"")
 
           os.makedirs("merged_apk/res", exist_ok=True)
-          with open("merged_apk/res/mg_pro_icon.png", "wb") as f:
-              f.write(render_luxury_f_icon(256))
-          print("Generated high-res anti-aliased F icon at merged_apk/res/mg_pro_icon.png")
+          with open("merged_apk/res/mg_pro_icon.png", "wb") as f: f.write(make_icon(256))
+
+          def dec_sp(data, off):
+              t, hs, sz, sc, stc, fl, ss, sts = struct.unpack_from("<HHIIIIII", data, off)
+              u8 = bool(fl & 0x100)
+              so = list(struct.unpack_from(f"<{sc}I", data, off + hs))
+              sto = list(struct.unpack_from(f"<{stc}I", data, off + hs + 4*sc))
+              strs = []
+              for i in range(sc):
+                  p = off + ss + so[i]
+                  if u8:
+                      if data[p] & 0x80: p += 1
+                      p += 1
+                      b = data[p]; p += 1
+                      ln = (((b & 0x7F) << 8) | data[p]) if (b & 0x80) else b
+                      if b & 0x80: p += 1
+                      strs.append(data[p:p+ln].decode("utf-8", errors="surrogatepass"))
+                  else:
+                      u0, = struct.unpack_from("<H", data, p); p += 2
+                      ln = (((u0 & 0x7FFF) << 16) | struct.unpack_from("<H", data, p)[0]) if (u0 & 0x8000) else u0
+                      if u0 & 0x8000: p += 2
+                      strs.append(data[p:p+ln*2].decode("utf-16le", errors="surrogatepass"))
+              return t, hs, sz, stc, fl, sto, strs, (data[off+sts:off+sz] if stc > 0 else b"")
+
+          def enc_sp(t, hs, stc, fl, sto, strs, stb):
+              u8 = bool(fl & 0x100)
+              offs, buf = [], bytearray()
+              for s in strs:
+                  offs.append(len(buf))
+                  if u8:
+                      u16l = len(s.encode("utf-16le", errors="surrogatepass")) // 2
+                      u8b = s.encode("utf-8", errors="surrogatepass")
+                      buf.extend(bytes([(u16l>>8)|0x80, u16l&0xFF]) if u16l >= 0x80 else bytes([u16l]))
+                      buf.extend(bytes([(len(u8b)>>8)|0x80, len(u8b)&0xFF]) if len(u8b) >= 0x80 else bytes([len(u8b)]))
+                      buf.extend(u8b + b"\x00")
+                  else:
+                      u16b = s.encode("utf-16le", errors="surrogatepass")
+                      u16l = len(u16b) // 2
+                      buf.extend(struct.pack("<HH", (u16l>>16)|0x8000, u16l&0xFFFF) if u16l >= 0x8000 else struct.pack("<H", u16l))
+                      buf.extend(u16b + b"\x00\x00")
+              while len(buf) % 4: buf.append(0)
+              ss = hs + 4*len(strs) + 4*stc
+              sts = (ss + len(buf)) if stc > 0 else 0
+              sz = ss + len(buf) + len(stb)
+              return struct.pack("<HHIIIIII", t, hs, sz, len(strs), stc, fl, ss, sts) + struct.pack(f"<{len(strs)}I", *offs) + (struct.pack(f"<{stc}I", *sto) if stc else b"") + bytes(buf) + stb
+
+          with open("merged_apk/AndroidManifest.xml", "rb") as f: md = f.read()
+          xt, xhs, _ = struct.unpack_from("<HHI", md, 0)
+          spt, sphs, spsz, stc, fl, sto, strs, stb = dec_sp(md, xhs)
+          orig_sc = len(strs)
+          rc = bytearray(md[xhs+spsz:])
+          add_s = lambda v: strs.index(v) if v in strs else (strs.append(v) or len(strs)-1)
+
+          ns_idx, old_pkg, perms, icon_ids, p_icon, target_cls, cat_offs = -1, None, set(), set(), 0, None, []
+          cur_tag = cur_name = None; in_f = has_m = has_l = False; f_cats = []
+          off = 0
+          while off < len(rc):
+              ct, chs, cs = struct.unpack_from("<HHI", rc, off)
+              if ct == 0x0100:
+                  _, ui = struct.unpack_from("<ii", rc, off+16)
+                  if 0 <= ui < len(strs) and "res/android" in strs[ui]: ns_idx = ui
+              elif ct == 0x0102:
+                  ei, = struct.unpack_from("<i", rc, off+20)
+                  ast, asz, ac = struct.unpack_from("<HHH", rc, off+24)
+                  tag = strs[ei] if 0 <= ei < len(strs) else ""
+                  attrs, aoffs = {}, {}
+                  for a in range(ac):
+                      ao = off + 16 + ast + a*asz
+                      _, ni, ri, _, _, tt, ad = struct.unpack_from("<iiiHBBi", rc, ao)
+                      an = strs[ni] if 0 <= ni < len(strs) else ""
+                      vi = ri if ri >= 0 else (ad if tt == 0x03 else -1)
+                      if 0 <= vi < len(strs): attrs[an], aoffs[an] = strs[vi], ao
+                      if an in ("icon", "roundIcon") and tt == 0x01 and (ad & 0xFF000000) == 0x7F000000:
+                          icon_ids.add(ad & 0xFFFFFFFF)
+                          if tag == "application" and an == "icon" and p_icon == 0: p_icon = ad & 0xFFFFFFFF
+                  if tag == "manifest": old_pkg = attrs.get("package")
+                  elif tag == "permission" and "name" in attrs: perms.add(attrs["name"])
+                  elif tag in ("activity", "activity-alias"): cur_tag, cur_name = tag, attrs.get("targetActivity") or attrs.get("name", "")
+                  elif tag == "intent-filter" and cur_tag: in_f, has_m, has_l, f_cats = True, False, False, []
+                  elif tag == "action" and in_f and attrs.get("name") == "android.intent.action.MAIN": has_m = True
+                  elif tag == "category" and in_f and attrs.get("name") == "android.intent.category.LAUNCHER": has_l = True; f_cats.append(aoffs["name"])
+              elif ct == 0x0103:
+                  ei, = struct.unpack_from("<i", rc, off+20)
+                  tag = strs[ei] if 0 <= ei < len(strs) else ""
+                  if tag == "intent-filter" and in_f:
+                      if has_m and has_l:
+                          if not target_cls: target_cls = (old_pkg + cur_name) if cur_name.startswith(".") else cur_name
+                          cat_offs.extend(f_cats)
+                      in_f = False
+                  elif tag in ("activity", "activity-alias"): cur_tag = None
+              off += cs
+
+          new_pkg = old_pkg + ".vip"
+          idx_lbl, idx_def = add_s("Marketing Group"), add_s("android.intent.category.DEFAULT")
+          for ao in cat_offs:
+              _, _, ri, _, _, tt, _ = struct.unpack_from("<iiiHBBi", rc, ao)
+              if ri >= 0: struct.pack_into("<i", rc, ao+8, idx_def)
+              if tt == 0x03: struct.pack_into("<i", rc, ao+16, idx_def)
+
+          app_end, off = None, 0
+          while off < len(rc):
+              ct, chs, cs = struct.unpack_from("<HHI", rc, off)
+              if ct == 0x0102:
+                  ei, = struct.unpack_from("<i", rc, off+20)
+                  ast, asz, ac = struct.unpack_from("<HHH", rc, off+24)
+                  tag = strs[ei] if 0 <= ei < len(strs) else ""
+                  for a in range(ac):
+                      ao = off + 16 + ast + a*asz
+                      _, ni, ri, _, _, tt, ad = struct.unpack_from("<iiiHBBi", rc, ao)
+                      an = strs[ni] if 0 <= ni < len(strs) else ""
+                      if an == "label" and tag in ("application", "activity", "activity-alias"):
+                          struct.pack_into("<i", rc, ao+8, idx_lbl); struct.pack_into("<B", rc, ao+15, 0x03); struct.pack_into("<i", rc, ao+16, idx_lbl); continue
+                      vi = ri if ri >= 0 else (ad if tt == 0x03 else -1)
+                      if 0 <= vi < len(strs):
+                          ov = strs[vi]; nv = ov
+                          if tag == "manifest" and an == "package": nv = new_pkg
+                          elif an == "name" and ov.startswith(".") and tag in ("application","activity","activity-alias","service","receiver","provider"): nv = old_pkg + ov
+                          elif an == "authorities": nv = ";".join(p.replace(old_pkg, new_pkg) if old_pkg in p else p+".vip" for p in ov.split(";"))
+                          elif an == "name" and tag in ("permission","uses-permission") and ov in perms: nv = ov + ".vip"
+                          if nv != ov:
+                              nvi = add_s(nv)
+                              if ri >= 0: struct.pack_into("<i", rc, ao+8, nvi)
+                              if tt == 0x03: struct.pack_into("<i", rc, ao+16, nvi)
+              elif ct == 0x0103:
+                  ei, = struct.unpack_from("<i", rc, off+20)
+                  if (strs[ei] if 0 <= ei < len(strs) else "") == "application": app_end = off
+              off += cs
+
+          f_attr = lambda n: next((i for i in range(orig_sc) if strs[i] == n), -1)
+          mk_s = lambda ti, al: struct.pack("<HHIiiiiiHHH", 0x0102, 16, 36+len(al)*20, 1, -1, -1, ti, 20, 20, len(al)) + b"\x00"*6 + b"".join(struct.pack("<iiiHBBi", x[0], x[1], x[2], 8, 0, x[3], x[4]) for x in al)
+          mk_e = lambda ti: struct.pack("<HHIiiii", 0x0103, 16, 24, 1, -1, -1, ti)
+
+          a_name, a_lbl, a_ico, a_exp, a_val = f_attr("name"), f_attr("label"), f_attr("icon"), f_attr("exported"), f_attr("value")
+          t_act, t_flt, t_actn, t_cat, t_meta = map(add_s, ("activity", "intent-filter", "action", "category", "meta-data"))
+          v_cls, v_main, v_lnch, v_mk, v_mv = map(add_s, ("com.marketing.gate.ActivationActivity", "android.intent.action.MAIN", "android.intent.category.LAUNCHER", "target_main_activity", target_cls))
+
+          act_al = [(ns_idx, a_name, v_cls, 0x03, v_cls)]
+          if a_lbl >= 0: act_al.append((ns_idx, a_lbl, idx_lbl, 0x03, idx_lbl))
+          if a_ico >= 0 and p_icon: act_al.append((ns_idx, a_ico, -1, 0x01, struct.unpack("<i", struct.pack("<I", p_icon))[0]))
+          if a_exp >= 0: act_al.append((ns_idx, a_exp, -1, 0x12, -1))
+
+          rc[app_end:app_end] = (
+              mk_s(t_act, act_al) + mk_s(t_flt, [])
+              + mk_s(t_actn, [(ns_idx, a_name, v_main, 0x03, v_main)]) + mk_e(t_actn)
+              + mk_s(t_cat, [(ns_idx, a_name, v_lnch, 0x03, v_lnch)]) + mk_e(t_cat)
+              + mk_e(t_flt)
+              + mk_s(t_meta, [(ns_idx, a_name, v_mk, 0x03, v_mk), (ns_idx, a_val, v_mv, 0x03, v_mv)]) + mk_e(t_meta)
+              + mk_e(t_act)
+          )
+          nsp = enc_sp(spt, sphs, stc, fl, sto, strs, stb)
+          with open("merged_apk/AndroidManifest.xml", "wb") as f:
+              f.write(struct.pack("<HHI", xt, xhs, xhs + len(nsp) + len(rc)) + nsp + bytes(rc))
+
+          with open("merged_apk/resources.arsc", "rb") as f: ar = f.read()
+          tt, ths, _, pc = struct.unpack_from("<HHII", ar, 0)
+          gspt, gsphs, gspsz, gstc, gfl, gsto, gstrs, gstb = dec_sp(ar, ths)
+          pkc = ar[ths+gspsz:]
+          s_idxs = set()
+          for _ in range(3):
+              po = 0
+              while po < len(pkc):
+                  ct, chs, cs = struct.unpack_from("<HHI", pkc, po)
+                  if ct == 0x0200:
+                      pid, = struct.unpack_from("<I", pkc, po+8)
+                      io = po + chs
+                      while io < po + cs:
+                          ict, ichs, ics = struct.unpack_from("<HHI", pkc, io)
+                          if ict == 0x0201:
+                              tid = pkc[io+8]
+                              ec, est = struct.unpack_from("<II", pkc, io+12)
+                              for rid in list(icon_ids):
+                                  if ((rid>>24)&0xFF) == pid and ((rid>>16)&0xFF) == tid and (rid&0xFFFF) < ec:
+                                      er, = struct.unpack_from("<I", pkc, io+ichs+(rid&0xFFFF)*4)
+                                      if er != 0xFFFFFFFF:
+                                          ea = io + est + er
+                                          esz, efl, _ = struct.unpack_from("<HHI", pkc, ea)
+                                          if (efl & 1) == 0:
+                                              _, _, vt, vd = struct.unpack_from("<HBBI", pkc, ea+esz)
+                                              if vt == 0x01 and (vd & 0xFF000000) == 0x7F000000: icon_ids.add(vd)
+                                              elif vt == 0x03 and 0 <= vd < len(gstrs): s_idxs.add(vd)
+                          io += ics
+                  po += cs
+
+          for si in s_idxs:
+              if (gstrs[si].startswith("r/") or gstrs[si].startswith("res/")) and gstrs[si].endswith((".png", ".webp", ".xml")):
+                  print(f"Replaced icon [{si}]: {gstrs[si]} -> res/mg_pro_icon.png")
+                  gstrs[si] = "res/mg_pro_icon.png"
+
+          ngsp = enc_sp(gspt, gsphs, gstc, gfl, gsto, gstrs, gstb)
+          with open("merged_apk/resources.arsc", "wb") as f:
+              f.write(struct.pack("<HHII", tt, ths, ths + len(ngsp) + len(pkc), pc) + ngsp + pkc)
           EOF
 
-          # Patch AndroidManifest.xml (Brand Name + Single Entry Point) & resources.arsc (Custom Icon)
-          python3 - << 'EOF'
-          import struct
+          (cd merged_apk && zip -q -r -n .arsc:.so ../unified_unsigned.apk .)
+          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
+          "$BUILD_TOOLS/zipalign" -p -f 4 unified_unsigned.apk unified_aligned.apk
+          "$BUILD_TOOLS/apksigner" sign --ks release_gate.keystore --ks-pass pass:android --key-pass pass:android --out final_out/Marketing-Group.apk unified_aligned.apk
+          ls -lh final_out/Marketing-Group.apk
 
-          def decode_string_pool(data, sp_off):
-              sp_type, sp_hdr_size, sp_size, str_count, style_count, flags, strings_start, styles_start = struct.unpack_from(
-                  "<HHIIIIII", data, sp_off
-              )
-              assert sp_type == 0x0001
-              is_utf8 = bool(flags & 0x00000100)
-              str_offsets = list(struct.unpack_from(f"<{str_count}I", data, sp_off + sp_hdr_size))
-              style_offsets = list(struct.unpack_from(f"<{style_count}I", data, sp_off + sp_hdr_size + 4 * str_count))
-              strings = []
-              for i in range(str_count):
-                  pos = sp_off + strings_start + str_offsets[i]
-                  if is_utf8:
-                      b0 = data[pos]; pos += 1
-                      if b0 & 0x80: pos += 1
-                      b0 = data[pos]; pos += 1
-                      if b0 & 0x80:
-                          u8_len = ((b0 & 0x7F) << 8) | data[pos]; pos += 1
-                      else:
-                          u8_len = b0
-                      s = data[pos:pos + u8_len].decode("utf-8", errors="surrogatepass")
-                  else:
-                      u0, = struct.unpack_from("<H", data, pos); pos += 2
-                      if u0 & 0x8000:
-                          u1, = struct.unpack_from("<H", data, pos); pos += 2
-                          u16_len = ((u0 & 0x7FFF) << 16) | u1
-                      else:
-                          u16_len = u0
-                      s = data[pos:pos + u16_len * 2].decode("utf-16le", errors="surrogatepass")
-                  strings.append(s)
-              styles_blob = data[sp_off + styles_start : sp_off + sp_size] if style_count > 0 else b""
-              return sp_type, sp_hdr_size, sp_size, style_count, flags, style_offsets, strings, styles_blob
-
-          def encode_string_pool(sp_type, sp_hdr_size, style_count, flags, style_offsets, strings, styles_blob):
-              is_utf8 = bool(flags & 0x00000100)
-              new_offsets = []
-              str_buf = bytearray()
-              for s in strings:
-                  new_offsets.append(len(str_buf))
-                  if is_utf8:
-                      u16_len = len(s.encode("utf-16le", errors="surrogatepass")) // 2
-                      u8_bytes = s.encode("utf-8", errors="surrogatepass")
-                      u8_len = len(u8_bytes)
-                      if u16_len >= 0x80:
-                          str_buf.extend(bytes([(u16_len >> 8) | 0x80, u16_len & 0xFF]))
-                      else:
-                          str_buf.append(u16_len)
-                      if u8_len >= 0x80:
-                          str_buf.extend(bytes([(u8_len >> 8) | 0x80, u8_len & 0xFF]))
-                      else:
-                          str_buf.append(u8_len)
-                      str_buf.extend(u8_bytes)
-                      str_buf.append(0)
-                  else:
-                      u16_bytes = s.encode("utf-16le", errors="surrogatepass")
-                      u16_len = len(u16_bytes) // 2
-                      if u16_len >= 0x8000:
-                          str_buf.extend(struct.pack("<HH", (u16_len >> 16) | 0x8000, u16_len & 0xFFFF))
-                      else:
-                          str_buf.extend(struct.pack("<H", u16_len))
-                      str_buf.extend(u16_bytes)
-                      str_buf.extend(b"\x00\x00")
-              while len(str_buf) % 4 != 0:
-                  str_buf.append(0)
-
-              new_strings_start = sp_hdr_size + 4 * len(strings) + 4 * style_count
-              new_styles_start = (new_strings_start + len(str_buf)) if style_count > 0 else 0
-              new_sp_size = new_strings_start + len(str_buf) + len(styles_blob)
-
-              new_sp = bytearray()
-              new_sp.extend(struct.pack(
-                  "<HHIIIIII",
-                  sp_type, sp_hdr_size, new_sp_size, len(strings), style_count, flags, new_strings_start, new_styles_start
-              ))
-              new_sp.extend(struct.pack(f"<{len(strings)}I", *new_offsets))
-              if style_count > 0:
-                  new_sp.extend(struct.pack(f"<{style_count}I", *style_offsets))
-              new_sp.extend(str_buf)
-              new_sp.extend(styles_blob)
-              return bytes(new_sp)
-
-          # --- PART 1: Patch AndroidManifest.xml ---
-          manifest_path = "merged_apk/AndroidManifest.xml"
-          with open(manifest_path, "rb") as f:
-              data = f.read()
-
-          xml_type, xml_hdr_size, xml_total_size = struct.unpack_from("<HHI", data, 0)
-          assert xml_type == 0x0003
-          sp_type, sp_hdr_size, sp_size, style_count, flags, style_offsets, strings, styles_blob = decode_string_pool(data, xml_hdr_size)
-          orig_str_count = len(strings)
-          rest_chunks = bytearray(data[xml_hdr_size + sp_size:])
-
-          def add_string(new_s):
-              try:
-                  return strings.index(new_s)
-              except ValueError:
-                  strings.append(new_s)
-                  return len(strings) - 1
-
-          android_ns_idx = -1
-          old_pkg = None
-          custom_perms = set()
-          icon_res_ids = set()
-          primary_icon_res_id = 0
-
-          cur_act_tag = None
-          cur_act_name = None
-          in_filter = False
-          filter_has_main = False
-          filter_has_launcher = False
-          launcher_cat_attr_offsets = []
-          target_main_class = None
-
-          off = 0
-          while off < len(rest_chunks):
-              c_type, c_hdr_size, c_size = struct.unpack_from("<HHI", rest_chunks, off)
-              if c_type == 0x0100:
-                  _, uri_idx = struct.unpack_from("<ii", rest_chunks, off + 16)
-                  if 0 <= uri_idx < len(strings) and "schemas.android.com/apk/res/android" in strings[uri_idx]:
-                      android_ns_idx = uri_idx
-              elif c_type == 0x0102:
-                  el_idx, = struct.unpack_from("<i", rest_chunks, off + 20)
-                  attr_start, attr_size, attr_count = struct.unpack_from("<HHH", rest_chunks, off + 24)
-                  el_tag = strings[el_idx] if 0 <= el_idx < len(strings) else ""
-
-                  attrs = {}
-                  attr_offsets = {}
-                  for a in range(attr_count):
-                      a_off = off + 16 + attr_start + a * attr_size
-                      _, a_name_idx, a_raw_idx, _, _, tv_type, a_data = struct.unpack_from("<iiiHBBi", rest_chunks, a_off)
-                      a_name = strings[a_name_idx] if 0 <= a_name_idx < len(strings) else ""
-                      val_idx = a_raw_idx if a_raw_idx >= 0 else (a_data if tv_type == 0x03 else -1)
-                      if 0 <= val_idx < len(strings):
-                          attrs[a_name] = strings[val_idx]
-                          attr_offsets[a_name] = a_off
-                      if a_name in ("icon", "roundIcon") and tv_type == 0x01 and (a_data & 0xFF000000) == 0x7F000000:
-                          icon_res_ids.add(a_data & 0xFFFFFFFF)
-                          if el_tag == "application" and a_name == "icon" and primary_icon_res_id == 0:
-                              primary_icon_res_id = a_data & 0xFFFFFFFF
-
-                  if el_tag == "manifest" and "package" in attrs:
-                      old_pkg = attrs["package"]
-                  elif el_tag == "permission" and "name" in attrs:
-                      custom_perms.add(attrs["name"])
-                  elif el_tag in ("activity", "activity-alias"):
-                      cur_act_tag = el_tag
-                      cur_act_name = attrs.get("name", "")
-                  elif el_tag == "intent-filter" and cur_act_tag is not None:
-                      in_filter = True
-                      filter_has_main = False
-                      filter_has_launcher = False
-                      filter_cat_offsets = []
-                  elif el_tag == "action" and in_filter and attrs.get("name") == "android.intent.action.MAIN":
-                      filter_has_main = True
-                  elif el_tag == "category" and in_filter and attrs.get("name") == "android.intent.category.LAUNCHER":
-                      filter_has_launcher = True
-                      filter_cat_offsets.append(attr_offsets["name"])
-              elif c_type == 0x0103:
-                  el_idx, = struct.unpack_from("<i", rest_chunks, off + 20)
-                  el_tag = strings[el_idx] if 0 <= el_idx < len(strings) else ""
-                  if el_tag == "intent-filter" and in_filter:
-                      if filter_has_main and filter_has_launcher:
-                          chosen = cur_act_name
-                          if chosen.startswith(".") and old_pkg:
-                              chosen = old_pkg + chosen
-                          if target_main_class is None:
-                              target_main_class = chosen
-                          launcher_cat_attr_offsets.extend(filter_cat_offsets)
-                      in_filter = False
-                  elif el_tag in ("activity", "activity-alias"):
-                      cur_act_tag = None
-              off += c_size
-
-          assert old_pkg and target_main_class
-          new_pkg = old_pkg + ".vip"
-          idx_brand_name = add_string("Marketing Group")
-          default_cat_idx = add_string("android.intent.category.DEFAULT")
-
-          # Demote original LAUNCHER categories to DEFAULT
-          for a_off in launcher_cat_attr_offsets:
-              _, _, a_raw_idx, _, _, tv_type, _ = struct.unpack_from("<iiiHBBi", rest_chunks, a_off)
-              if a_raw_idx >= 0:
-                  struct.pack_into("<i", rest_chunks, a_off + 8, default_cat_idx)
-              if tv_type == 0x03:
-                  struct.pack_into("<i", rest_chunks, a_off + 16, default_cat_idx)
-
-          # Force app label to "Marketing Group" even when stored as a resource ID (tv_type == 0x01)
-          app_end_offset = None
-          off = 0
-          while off < len(rest_chunks):
-              c_type, c_hdr_size, c_size = struct.unpack_from("<HHI", rest_chunks, off)
-              if c_type == 0x0102:
-                  el_idx, = struct.unpack_from("<i", rest_chunks, off + 20)
-                  attr_start, attr_size, attr_count = struct.unpack_from("<HHH", rest_chunks, off + 24)
-                  el_tag = strings[el_idx] if 0 <= el_idx < len(strings) else ""
-                  for a in range(attr_count):
-                      a_off = off + 16 + attr_start + a * attr_size
-                      _, a_name_idx, a_raw_idx, _, _, tv_type, a_data = struct.unpack_from("<iiiHBBi", rest_chunks, a_off)
-                      a_name = strings[a_name_idx] if 0 <= a_name_idx < len(strings) else ""
-
-                      if a_name == "label" and el_tag in ("application", "activity", "activity-alias"):
-                          struct.pack_into("<i", rest_chunks, a_off + 8, idx_brand_name)
-                          struct.pack_into("<B", rest_chunks, a_off + 15, 0x03)
-                          struct.pack_into("<i", rest_chunks, a_off + 16, idx_brand_name)
-                          continue
-
-                      val_idx = a_raw_idx if a_raw_idx >= 0 else (a_data if tv_type == 0x03 else -1)
-                      if 0 <= val_idx < len(strings):
-                          old_val = strings[val_idx]
-                          new_val = old_val
-                          if el_tag == "manifest" and a_name == "package":
-                              new_val = new_pkg
-                          elif a_name == "name" and old_val.startswith(".") and el_tag in (
-                              "application", "activity", "activity-alias", "service", "receiver", "provider"
-                          ):
-                              new_val = old_pkg + old_val
-                          elif a_name == "authorities":
-                              parts = [p.replace(old_pkg, new_pkg) if old_pkg in p else (p + ".vip") for p in old_val.split(";")]
-                              new_val = ";".join(parts)
-                          elif a_name == "name" and el_tag in ("permission", "uses-permission") and old_val in custom_perms:
-                              new_val = old_val + ".vip"
-
-                          if new_val != old_val:
-                              new_idx = add_string(new_val)
-                              if a_raw_idx >= 0:
-                                  struct.pack_into("<i", rest_chunks, a_off + 8, new_idx)
-                              if tv_type == 0x03:
-                                  struct.pack_into("<i", rest_chunks, a_off + 16, new_idx)
-              elif c_type == 0x0103:
-                  el_idx, = struct.unpack_from("<i", rest_chunks, off + 20)
-                  el_tag = strings[el_idx] if 0 <= el_idx < len(strings) else ""
-                  if el_tag == "application":
-                      app_end_offset = off
-              off += c_size
-
-          assert app_end_offset is not None
-
-          def find_orig_attr_idx(attr_name):
-              for i in range(orig_str_count):
-                  if strings[i] == attr_name:
-                      return i
-              return -1
-
-          idx_name_attr = find_orig_attr_idx("name")
-          idx_label_attr = find_orig_attr_idx("label")
-          idx_icon_attr = find_orig_attr_idx("icon")
-          idx_exported_attr = find_orig_attr_idx("exported")
-          idx_value_attr = find_orig_attr_idx("value")
-
-          idx_tag_activity = add_string("activity")
-          idx_tag_filter = add_string("intent-filter")
-          idx_tag_action = add_string("action")
-          idx_tag_category = add_string("category")
-          idx_tag_meta = add_string("meta-data")
-
-          idx_gate_cls = add_string("com.marketing.gate.ActivationActivity")
-          idx_main_act = add_string("android.intent.action.MAIN")
-          idx_launcher_cat = add_string("android.intent.category.LAUNCHER")
-          idx_meta_key = add_string("target_main_activity")
-          idx_meta_val = add_string(target_main_class)
-
-          def make_start_el(tag_idx, attr_list):
-              hdr_size, attr_start, attr_size = 16, 20, 20
-              total = hdr_size + attr_start + len(attr_list) * attr_size
-              buf = bytearray()
-              buf.extend(struct.pack("<HHI", 0x0102, hdr_size, total))
-              buf.extend(struct.pack("<ii", 1, -1))
-              buf.extend(struct.pack("<ii", -1, tag_idx))
-              buf.extend(struct.pack("<HHH", attr_start, attr_size, len(attr_list)))
-              buf.extend(struct.pack("<HHH", 0, 0, 0))
-              for ns_i, name_i, raw_i, tv_t, tv_d in attr_list:
-                  buf.extend(struct.pack("<iiiHBBi", ns_i, name_i, raw_i, 8, 0, tv_t, tv_d))
-              return bytes(buf)
-
-          def make_end_el(tag_idx):
-              return struct.pack("<HHIiiii", 0x0103, 16, 24, 1, -1, -1, tag_idx)
-
-          act_attrs = [(android_ns_idx, idx_name_attr, idx_gate_cls, 0x03, idx_gate_cls)]
-          if idx_label_attr >= 0:
-              act_attrs.append((android_ns_idx, idx_label_attr, idx_brand_name, 0x03, idx_brand_name))
-          if idx_icon_attr >= 0 and primary_icon_res_id != 0:
-              act_attrs.append((android_ns_idx, idx_icon_attr, -1, 0x01, struct.unpack("<i", struct.pack("<I", primary_icon_res_id))[0]))
-          if idx_exported_attr >= 0:
-              act_attrs.append((android_ns_idx, idx_exported_attr, -1, 0x12, -1))
-
-          injected_xml = (
-              make_start_el(idx_tag_activity, act_attrs)
-              + make_start_el(idx_tag_filter, [])
-              + make_start_el(idx_tag_action, [(android_ns_idx, idx_name_attr, idx_main_act, 0x03, idx_main_act)])
-              + make_end_el(idx_tag_action)
-              + make_start_el(idx_tag_category, [(android_ns_idx, idx_name_attr, idx_launcher_cat, 0x03, idx_launcher_cat)])
-              + make_end_el(idx_tag_category)
-              + make_end_el(idx_tag_filter)
-              + make_start_el(idx_tag_meta, [
-                  (android_ns_idx, idx_name_attr, idx_meta_key, 0x03, idx_meta_key),
-                  (android_ns_idx, idx_value_attr, idx_meta_val, 0x03, idx_meta_val),
-              ])
-              + make_end_el(idx_tag_meta)
-              + make_end_el(idx_tag_activity)
-          )
-
-          rest_chunks[app_end_offset:app_end_offset] = injected_xml
-          new_sp = encode_string_pool(sp_type, sp_hdr_size, style_count, flags, style_offsets, strings, styles_blob)
-          new_total_size = xml_hdr_size + len(new_sp) + len(rest_chunks)
-          out_xml = struct.pack("<HHI", xml_type, xml_hdr_size, new_total_size) + new_sp + bytes(rest_chunks)
-          with open(manifest_path, "wb") as f:
-              f.write(out_xml)
-          print(f"Manifest updated: label='Marketing Group', icon_res_ids={[hex(x) for x in icon_res_ids]}")
-
-          # --- PART 2: Point all launcher icon resources in resources.arsc to res/mg_pro_icon.png ---
-          arsc_path = "merged_apk/resources.arsc"
-          with open(arsc_path, "rb") as f:
-              arsc = f.read()
-
-          t_type, t_hdr_size, t_total_size, pkg_count = struct.unpack_from("<HHII", arsc, 0)
-          assert t_type == 0x0002
-          g_sp_type, g_sp_hdr, g_sp_size, g_style_cnt, g_flags, g_style_offs, g_strings, g_styles_blob = decode_string_pool(arsc, t_hdr_size)
-          pkg_chunks = arsc[t_hdr_size + g_sp_size:]
-
-          icon_str_indices = set()
-          for _hop in range(3):
-              p_off = 0
-              while p_off < len(pkg_chunks):
-                  c_type, c_hdr_size, c_size = struct.unpack_from("<HHI", pkg_chunks, p_off)
-                  if c_type == 0x0200:
-                      pkg_id, = struct.unpack_from("<I", pkg_chunks, p_off + 8)
-                      i_off = p_off + c_hdr_size
-                      while i_off < p_off + c_size:
-                          ic_type, ic_hdr_size, ic_size = struct.unpack_from("<HHI", pkg_chunks, i_off)
-                          if ic_type == 0x0201:
-                              type_id = pkg_chunks[i_off + 8]
-                              entry_count, entries_start = struct.unpack_from("<II", pkg_chunks, i_off + 12)
-                              for rid in list(icon_res_ids):
-                                  if ((rid >> 24) & 0xFF) == pkg_id and ((rid >> 16) & 0xFF) == type_id:
-                                      e_idx = rid & 0xFFFF
-                                      if e_idx < entry_count:
-                                          e_rel, = struct.unpack_from("<I", pkg_chunks, i_off + ic_hdr_size + e_idx * 4)
-                                          if e_rel != 0xFFFFFFFF:
-                                              e_abs = i_off + entries_start + e_rel
-                                              e_size, e_flags, _ = struct.unpack_from("<HHI", pkg_chunks, e_abs)
-                                              if (e_flags & 0x0001) == 0:
-                                                  _, _, v_type, v_data = struct.unpack_from("<HBBI", pkg_chunks, e_abs + e_size)
-                                                  if v_type == 0x01 and (v_data & 0xFF000000) == 0x7F000000:
-                                                      icon_res_ids.add(v_data)
-                                                  elif v_type == 0x03 and 0 <= v_data < len(g_strings):
-                                                      icon_str_indices.add(v_data)
-                          i_off += ic_size
-                  p_off += c_size
-
-          for s_idx in icon_str_indices:
-              print(f"Replacing icon resource path [{s_idx}]: {g_strings[s_idx]} -> res/mg_pro_icon.png")
-              g_strings[s_idx] = "res/mg_pro_icon.png"
-
-          new_g_
+      - name: Upload Unified Single APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Marketing-Group-Single-APK
+          path: final_out/Marketing-Group.apk
