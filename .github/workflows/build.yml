@@ -189,7 +189,6 @@ jobs:
                   root.setGravity(Gravity.CENTER_HORIZONTAL);
                   scroll.addView(root);
 
-                  // Header badge + Title
                   TextView logoBadge = new TextView(this);
                   logoBadge.setText("F");
                   logoBadge.setTextColor(Color.WHITE);
@@ -219,7 +218,6 @@ jobs:
                   subLp.bottomMargin = dp(20);
                   root.addView(subtitle, subLp);
 
-                  // Card 1: HWID
                   LinearLayout hwidCard = new LinearLayout(this);
                   hwidCard.setOrientation(LinearLayout.VERTICAL);
                   hwidCard.setBackground(roundBox(Color.parseColor("#111827"), Color.parseColor("#1F2937"), 16));
@@ -277,7 +275,6 @@ jobs:
                   });
                   hwidRow.addView(copyBtn);
 
-                  // Card 2: Activation Input
                   LinearLayout actCard = new LinearLayout(this);
                   actCard.setOrientation(LinearLayout.VERTICAL);
                   actCard.setBackground(roundBox(Color.parseColor("#111827"), Color.parseColor("#1F2937"), 16));
@@ -333,7 +330,6 @@ jobs:
                   loaderLp.topMargin = dp(12);
                   actCard.addView(loader, loaderLp);
 
-                  // Card 3: Error / Status Box
                   errorCard = new LinearLayout(this);
                   errorCard.setOrientation(LinearLayout.VERTICAL);
                   errorCard.setBackground(roundBox(Color.parseColor("#2A1215"), Color.parseColor("#EF4444"), 14));
@@ -346,7 +342,6 @@ jobs:
                   errorText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
                   errorCard.addView(errorText);
 
-                  // WhatsApp Button
                   Button waBtn = new Button(this);
                   waBtn.setText("تواصل لطلب أو تجديد الاشتراك عبر واتساب");
                   waBtn.setTextColor(Color.WHITE);
@@ -497,7 +492,7 @@ jobs:
           "$BUILD_TOOLS/d8" --min-api 24 --lib "$ANDROID_JAR" --output gate_dex gate_classes/com/marketing/gate/*.class
           ls -lh gate_dex/classes.dex
 
-      - name: Merge Activation Gate directly into Target APK (Single App)
+      - name: Merge Activation Gate, Brand Name, and Custom F Icon into Target APK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -518,7 +513,6 @@ jobs:
           unzip -q "$RAW_APK" -d merged_apk
           rm -rf merged_apk/META-INF
 
-          # Find next available classesN.dex slot
           DEX_IDX=2
           while [ -f "merged_apk/classes${DEX_IDX}.dex" ]; do
             DEX_IDX=$((DEX_IDX + 1))
@@ -526,111 +520,212 @@ jobs:
           cp gate_dex/classes.dex "merged_apk/classes${DEX_IDX}.dex"
           echo "Injected Activation Gate as classes${DEX_IDX}.dex"
 
-          # Generate custom "F" PNG icon and replace existing launcher PNGs safely
+          # Generate high-craft anti-aliased 256x256 "F" luxury icon PNG
           python3 - << 'EOF'
-          import os, struct, zlib
+          import math, os, struct, zlib
 
-          def make_f_icon_png(size):
-              # Dark luxury background (#0B0F19) with bold cyan-white "F"
-              bg = (11, 15, 25, 255)
-              border = (37, 99, 235, 255)
-              fg = (0, 210, 255, 255)
-              fg_top = (255, 255, 255, 255)
-
+          def render_luxury_f_icon(out_size=256):
+              ss = 2
+              w = out_size * ss
               rows = []
-              margin = max(1, size // 12)
-              left = int(size * 0.32)
-              right = int(size * 0.72)
-              mid_right = int(size * 0.64)
-              top = int(size * 0.22)
-              bottom = int(size * 0.78)
-              stem_w = max(2, int(size * 0.13))
-              bar_h = max(2, int(size * 0.12))
-              mid_y = int(size * 0.46)
 
-              for y in range(size):
+              def clamp(v, lo=0, hi=255):
+                  return lo if v < lo else (hi if v > hi else int(v))
+
+              def in_f_shape(nx, ny):
+                  # Sleek geometric chamfered "F" monogram
+                  stem_l, stem_r = 0.34, 0.47
+                  top_y0, top_y1 = 0.23, 0.35
+                  mid_y0, mid_y1 = 0.45, 0.56
+                  bot_y = 0.77
+                  top_r = 0.70
+                  mid_r = 0.62
+
+                  # Main vertical stem with subtle top-left bevel
+                  if stem_l <= nx <= stem_r and top_y0 <= ny <= bot_y:
+                      if (nx - stem_l) + (ny - top_y0) >= 0.035:
+                          return True
+                  # Top horizontal bar with 45-degree modern cut on right end
+                  if stem_l <= nx <= top_r and top_y0 <= ny <= top_y1:
+                      if nx + (ny - top_y0) * 0.55 <= top_r:
+                          return True
+                  # Middle horizontal bar with matching 45-degree cut
+                  if stem_l <= nx <= mid_r and mid_y0 <= ny <= mid_y1:
+                      if nx + (ny - mid_y0) * 0.55 <= mid_r:
+                          return True
+                  return False
+
+              # Precompute supersampled buffer
+              buf = bytearray(w * w * 4)
+              idx = 0
+              for py in range(w):
+                  ny = (py + 0.5) / w
+                  dy = ny - 0.45
+                  for px in range(w):
+                      nx = (px + 0.5) / w
+                      dx = nx - 0.50
+                      dist_center = math.sqrt(dx * dx + dy * dy)
+
+                      # Base luxury dark navy-obsidian diagonal gradient + radial glow
+                      t = 0.55 * nx + 0.45 * ny
+                      glow = max(0.0, 1.0 - dist_center * 1.9)
+                      glow = glow * glow
+
+                      r = 8 + 14 * t + 26 * glow
+                      g = 14 + 28 * t + 74 * glow
+                      b = 30 + 62 * t + 165 * glow
+
+                      # Subtle inner metallic-blue frame ring
+                      edge_dist = min(nx, 1.0 - nx, ny, 1.0 - ny)
+                      if 0.025 <= edge_dist <= 0.042:
+                          ring_t = 0.5 * nx + 0.5 * (1.0 - ny)
+                          r = r * 0.35 + (29 + 10 * ring_t) * 0.65
+                          g = g * 0.35 + (78 + 132 * ring_t) * 0.65
+                          b = b * 0.35 + (216 + 39 * ring_t) * 0.65
+
+                      # Drop shadow under the "F"
+                      if in_f_shape(nx - 0.016, ny - 0.022):
+                          r *= 0.25
+                          g *= 0.25
+                          b *= 0.35
+
+                      # Foreground "F" monogram in crisp white-to-electric-cyan gradient
+                      if in_f_shape(nx, ny):
+                          ft = min(1.0, max(0.0, (ny - 0.23) / 0.54))
+                          r = 255 * (1.0 - ft) + 56 * ft
+                          g = 255 * (1.0 - ft) + 218 * ft
+                          b = 255 * (1.0 - ft) + 255 * ft
+
+                      buf[idx] = clamp(r)
+                      buf[idx + 1] = clamp(g)
+                      buf[idx + 2] = clamp(b)
+                      buf[idx + 3] = 255
+                      idx += 4
+
+              # Downsample 2x2 for smooth anti-aliasing
+              for y in range(out_size):
                   row = bytearray([0])
-                  for x in range(size):
-                      in_stem = (left <= x < left + stem_w) and (top <= y < bottom)
-                      in_top_bar = (left <= x < right) and (top <= y < top + bar_h)
-                      in_mid_bar = (left <= x < mid_right) and (mid_y <= y < mid_y + bar_h)
-                      is_edge = (x < margin or x >= size - margin or y < margin or y >= size - margin)
-
-                      if in_stem or in_top_bar or in_mid_bar:
-                          px = fg_top if y < (top + bottom) // 2 else fg
-                      elif is_edge:
-                          px = border
-                      else:
-                          px = bg
-                      row.extend(px)
+                  y0 = y * ss
+                  for x in range(out_size):
+                      x0 = x * ss
+                      sr = sg = sb = 0
+                      for sy in range(ss):
+                          base = ((y0 + sy) * w + x0) * 4
+                          for sx in range(ss):
+                              p = base + sx * 4
+                              sr += buf[p]
+                              sg += buf[p + 1]
+                              sb += buf[p + 2]
+                      row.extend((sr // 4, sg // 4, sb // 4, 255))
                   rows.append(bytes(row))
 
               raw = b"".join(rows)
               def chunk(tag, data):
                   return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
-              ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+              ihdr = struct.pack(">IIBBBBB", out_size, out_size, 8, 6, 0, 0, 0)
               return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
 
-          for root, _, files in os.walk("merged_apk/res"):
-              for fn in files:
-                  if fn.endswith(".png") and ("ic_launcher" in fn or "app_icon" in fn):
-                      fpath = os.path.join(root, fn)
-                      with open(fpath, "rb") as f:
-                          hdr = f.read(24)
-                      if len(hdr) == 24 and hdr[:8] == b"\x89PNG\r\n\x1a\n":
-                          w, h = struct.unpack(">II", hdr[16:24])
-                          if w == h and 36 <= w <= 512:
-                              with open(fpath, "wb") as f:
-                                  f.write(make_f_icon_png(w))
-                              print(f"Replaced launcher icon: {fpath} ({w}x{h})")
+          os.makedirs("merged_apk/res", exist_ok=True)
+          with open("merged_apk/res/mg_pro_icon.png", "wb") as f:
+              f.write(render_luxury_f_icon(256))
+          print("Generated high-res anti-aliased F icon at merged_apk/res/mg_pro_icon.png")
           EOF
 
-          # Patch Binary AndroidManifest.xml to make ActivationActivity the single entry point
+          # Patch AndroidManifest.xml (Brand Name + Single Entry Point) & resources.arsc (Custom Icon)
           python3 - << 'EOF'
           import struct
 
+          def decode_string_pool(data, sp_off):
+              sp_type, sp_hdr_size, sp_size, str_count, style_count, flags, strings_start, styles_start = struct.unpack_from(
+                  "<HHIIIIII", data, sp_off
+              )
+              assert sp_type == 0x0001
+              is_utf8 = bool(flags & 0x00000100)
+              str_offsets = list(struct.unpack_from(f"<{str_count}I", data, sp_off + sp_hdr_size))
+              style_offsets = list(struct.unpack_from(f"<{style_count}I", data, sp_off + sp_hdr_size + 4 * str_count))
+              strings = []
+              for i in range(str_count):
+                  pos = sp_off + strings_start + str_offsets[i]
+                  if is_utf8:
+                      b0 = data[pos]; pos += 1
+                      if b0 & 0x80: pos += 1
+                      b0 = data[pos]; pos += 1
+                      if b0 & 0x80:
+                          u8_len = ((b0 & 0x7F) << 8) | data[pos]; pos += 1
+                      else:
+                          u8_len = b0
+                      s = data[pos:pos + u8_len].decode("utf-8", errors="surrogatepass")
+                  else:
+                      u0, = struct.unpack_from("<H", data, pos); pos += 2
+                      if u0 & 0x8000:
+                          u1, = struct.unpack_from("<H", data, pos); pos += 2
+                          u16_len = ((u0 & 0x7FFF) << 16) | u1
+                      else:
+                          u16_len = u0
+                      s = data[pos:pos + u16_len * 2].decode("utf-16le", errors="surrogatepass")
+                  strings.append(s)
+              styles_blob = data[sp_off + styles_start : sp_off + sp_size] if style_count > 0 else b""
+              return sp_type, sp_hdr_size, sp_size, style_count, flags, style_offsets, strings, styles_blob
+
+          def encode_string_pool(sp_type, sp_hdr_size, style_count, flags, style_offsets, strings, styles_blob):
+              is_utf8 = bool(flags & 0x00000100)
+              new_offsets = []
+              str_buf = bytearray()
+              for s in strings:
+                  new_offsets.append(len(str_buf))
+                  if is_utf8:
+                      u16_len = len(s.encode("utf-16le", errors="surrogatepass")) // 2
+                      u8_bytes = s.encode("utf-8", errors="surrogatepass")
+                      u8_len = len(u8_bytes)
+                      if u16_len >= 0x80:
+                          str_buf.extend(bytes([(u16_len >> 8) | 0x80, u16_len & 0xFF]))
+                      else:
+                          str_buf.append(u16_len)
+                      if u8_len >= 0x80:
+                          str_buf.extend(bytes([(u8_len >> 8) | 0x80, u8_len & 0xFF]))
+                      else:
+                          str_buf.append(u8_len)
+                      str_buf.extend(u8_bytes)
+                      str_buf.append(0)
+                  else:
+                      u16_bytes = s.encode("utf-16le", errors="surrogatepass")
+                      u16_len = len(u16_bytes) // 2
+                      if u16_len >= 0x8000:
+                          str_buf.extend(struct.pack("<HH", (u16_len >> 16) | 0x8000, u16_len & 0xFFFF))
+                      else:
+                          str_buf.extend(struct.pack("<H", u16_len))
+                      str_buf.extend(u16_bytes)
+                      str_buf.extend(b"\x00\x00")
+              while len(str_buf) % 4 != 0:
+                  str_buf.append(0)
+
+              new_strings_start = sp_hdr_size + 4 * len(strings) + 4 * style_count
+              new_styles_start = (new_strings_start + len(str_buf)) if style_count > 0 else 0
+              new_sp_size = new_strings_start + len(str_buf) + len(styles_blob)
+
+              new_sp = bytearray()
+              new_sp.extend(struct.pack(
+                  "<HHIIIIII",
+                  sp_type, sp_hdr_size, new_sp_size, len(strings), style_count, flags, new_strings_start, new_styles_start
+              ))
+              new_sp.extend(struct.pack(f"<{len(strings)}I", *new_offsets))
+              if style_count > 0:
+                  new_sp.extend(struct.pack(f"<{style_count}I", *style_offsets))
+              new_sp.extend(str_buf)
+              new_sp.extend(styles_blob)
+              return bytes(new_sp)
+
+          # --- PART 1: Patch AndroidManifest.xml ---
           manifest_path = "merged_apk/AndroidManifest.xml"
           with open(manifest_path, "rb") as f:
               data = f.read()
 
           xml_type, xml_hdr_size, xml_total_size = struct.unpack_from("<HHI", data, 0)
           assert xml_type == 0x0003
-
-          sp_off = xml_hdr_size
-          sp_type, sp_hdr_size, sp_size, str_count, style_count, flags, strings_start, styles_start = struct.unpack_from(
-              "<HHIIIIII", data, sp_off
-          )
-          is_utf8 = bool(flags & 0x00000100)
-
-          str_offsets = list(struct.unpack_from(f"<{str_count}I", data, sp_off + sp_hdr_size))
-          style_offsets = list(struct.unpack_from(f"<{style_count}I", data, sp_off + sp_hdr_size + 4 * str_count))
-
-          strings = []
-          for i in range(str_count):
-              pos = sp_off + strings_start + str_offsets[i]
-              if is_utf8:
-                  b0 = data[pos]; pos += 1
-                  if b0 & 0x80: pos += 1
-                  b0 = data[pos]; pos += 1
-                  if b0 & 0x80:
-                      u8_len = ((b0 & 0x7F) << 8) | data[pos]; pos += 1
-                  else:
-                      u8_len = b0
-                  s = data[pos:pos + u8_len].decode("utf-8", errors="surrogatepass")
-              else:
-                  u0, = struct.unpack_from("<H", data, pos); pos += 2
-                  if u0 & 0x8000:
-                      u1, = struct.unpack_from("<H", data, pos); pos += 2
-                      u16_len = ((u0 & 0x7FFF) << 16) | u1
-                  else:
-                      u16_len = u0
-                  s = data[pos:pos + u16_len * 2].decode("utf-16le", errors="surrogatepass")
-              strings.append(s)
-
+          sp_type, sp_hdr_size, sp_size, style_count, flags, style_offsets, strings, styles_blob = decode_string_pool(data, xml_hdr_size)
           orig_str_count = len(strings)
-          styles_blob = data[sp_off + styles_start : sp_off + sp_size] if style_count > 0 else b""
-          rest_chunks = bytearray(data[sp_off + sp_size:])
+          rest_chunks = bytearray(data[xml_hdr_size + sp_size:])
 
           def add_string(new_s):
               try:
@@ -639,15 +734,14 @@ jobs:
                   strings.append(new_s)
                   return len(strings) - 1
 
-          # Parse chunks to discover package, namespace, original launcher activity, and permissions
           android_ns_idx = -1
           old_pkg = None
           custom_perms = set()
+          icon_res_ids = set()
+          primary_icon_res_id = 0
 
-          # Track activities and intent filters to find original LAUNCHER target
           cur_act_tag = None
           cur_act_name = None
-          cur_act_target = None
           in_filter = False
           filter_has_main = False
           filter_has_launcher = False
@@ -657,11 +751,11 @@ jobs:
           off = 0
           while off < len(rest_chunks):
               c_type, c_hdr_size, c_size = struct.unpack_from("<HHI", rest_chunks, off)
-              if c_type == 0x0100:  # START_NAMESPACE
+              if c_type == 0x0100:
                   _, uri_idx = struct.unpack_from("<ii", rest_chunks, off + 16)
                   if 0 <= uri_idx < len(strings) and "schemas.android.com/apk/res/android" in strings[uri_idx]:
                       android_ns_idx = uri_idx
-              elif c_type == 0x0102:  # START_ELEMENT
+              elif c_type == 0x0102:
                   el_idx, = struct.unpack_from("<i", rest_chunks, off + 20)
                   attr_start, attr_size, attr_count = struct.unpack_from("<HHH", rest_chunks, off + 24)
                   el_tag = strings[el_idx] if 0 <= el_idx < len(strings) else ""
@@ -676,6 +770,10 @@ jobs:
                       if 0 <= val_idx < len(strings):
                           attrs[a_name] = strings[val_idx]
                           attr_offsets[a_name] = a_off
+                      if a_name in ("icon", "roundIcon") and tv_type == 0x01 and (a_data & 0xFF000000) == 0x7F000000:
+                          icon_res_ids.add(a_data & 0xFFFFFFFF)
+                          if el_tag == "application" and a_name == "icon" and primary_icon_res_id == 0:
+                              primary_icon_res_id = a_data & 0xFFFFFFFF
 
                   if el_tag == "manifest" and "package" in attrs:
                       old_pkg = attrs["package"]
@@ -684,21 +782,17 @@ jobs:
                   elif el_tag in ("activity", "activity-alias"):
                       cur_act_tag = el_tag
                       cur_act_name = attrs.get("name", "")
-                      cur_act_target = attrs.get("targetActivity", "")
                   elif el_tag == "intent-filter" and cur_act_tag is not None:
                       in_filter = True
                       filter_has_main = False
                       filter_has_launcher = False
                       filter_cat_offsets = []
-                  elif el_tag == "action" and in_filter:
-                      if attrs.get("name") == "android.intent.action.MAIN":
-                          filter_has_main = True
-                  elif el_tag == "category" and in_filter:
-                      if attrs.get("name") == "android.intent.category.LAUNCHER":
-                          filter_has_launcher = True
-                          filter_cat_offsets.append(attr_offsets["name"])
-
-              elif c_type == 0x0103:  # END_ELEMENT
+                  elif el_tag == "action" and in_filter and attrs.get("name") == "android.intent.action.MAIN":
+                      filter_has_main = True
+                  elif el_tag == "category" and in_filter and attrs.get("name") == "android.intent.category.LAUNCHER":
+                      filter_has_launcher = True
+                      filter_cat_offsets.append(attr_offsets["name"])
+              elif c_type == 0x0103:
                   el_idx, = struct.unpack_from("<i", rest_chunks, off + 20)
                   el_tag = strings[el_idx] if 0 <= el_idx < len(strings) else ""
                   if el_tag == "intent-filter" and in_filter:
@@ -712,16 +806,14 @@ jobs:
                       in_filter = False
                   elif el_tag in ("activity", "activity-alias"):
                       cur_act_tag = None
-
               off += c_size
 
-          assert old_pkg, "Manifest package not found"
-          assert target_main_class, "Original LAUNCHER activity not found"
+          assert old_pkg and target_main_class
           new_pkg = old_pkg + ".vip"
-          print(f"Merging into single app: {old_pkg} -> {new_pkg}, target main: {target_main_class}")
-
-          # Demote original LAUNCHER category to DEFAULT so only Marketing Group icon appears
+          idx_brand_name = add_string("Marketing Group")
           default_cat_idx = add_string("android.intent.category.DEFAULT")
+
+          # Demote original LAUNCHER categories to DEFAULT
           for a_off in launcher_cat_attr_offsets:
               _, _, a_raw_idx, _, _, tv_type, _ = struct.unpack_from("<iiiHBBi", rest_chunks, a_off)
               if a_raw_idx >= 0:
@@ -729,7 +821,7 @@ jobs:
               if tv_type == 0x03:
                   struct.pack_into("<i", rest_chunks, a_off + 16, default_cat_idx)
 
-          # Rewrite package, component relative names, authorities, permissions, and app label
+          # Force app label to "Marketing Group" even when stored as a resource ID (tv_type == 0x01)
           app_end_offset = None
           off = 0
           while off < len(rest_chunks):
@@ -742,25 +834,25 @@ jobs:
                       a_off = off + 16 + attr_start + a * attr_size
                       _, a_name_idx, a_raw_idx, _, _, tv_type, a_data = struct.unpack_from("<iiiHBBi", rest_chunks, a_off)
                       a_name = strings[a_name_idx] if 0 <= a_name_idx < len(strings) else ""
+
+                      if a_name == "label" and el_tag in ("application", "activity", "activity-alias"):
+                          struct.pack_into("<i", rest_chunks, a_off + 8, idx_brand_name)
+                          struct.pack_into("<B", rest_chunks, a_off + 15, 0x03)
+                          struct.pack_into("<i", rest_chunks, a_off + 16, idx_brand_name)
+                          continue
+
                       val_idx = a_raw_idx if a_raw_idx >= 0 else (a_data if tv_type == 0x03 else -1)
                       if 0 <= val_idx < len(strings):
                           old_val = strings[val_idx]
                           new_val = old_val
                           if el_tag == "manifest" and a_name == "package":
                               new_val = new_pkg
-                          elif el_tag == "application" and a_name == "label":
-                              new_val = "Marketing Group"
                           elif a_name == "name" and old_val.startswith(".") and el_tag in (
                               "application", "activity", "activity-alias", "service", "receiver", "provider"
                           ):
                               new_val = old_pkg + old_val
                           elif a_name == "authorities":
-                              parts = []
-                              for part in old_val.split(";"):
-                                  if old_pkg in part:
-                                      parts.append(part.replace(old_pkg, new_pkg))
-                                  else:
-                                      parts.append(part + ".vip")
+                              parts = [p.replace(old_pkg, new_pkg) if old_pkg in p else (p + ".vip") for p in old_val.split(";")]
                               new_val = ";".join(parts)
                           elif a_name == "name" and el_tag in ("permission", "uses-permission") and old_val in custom_perms:
                               new_val = old_val + ".vip"
@@ -778,9 +870,8 @@ jobs:
                       app_end_offset = off
               off += c_size
 
-          assert app_end_offset is not None, "</application> end tag not found"
+          assert app_end_offset is not None
 
-          # Helper to build binary XML start/end elements using existing framework attribute indices
           def find_orig_attr_idx(attr_name):
               for i in range(orig_str_count):
                   if strings[i] == attr_name:
@@ -788,9 +879,10 @@ jobs:
               return -1
 
           idx_name_attr = find_orig_attr_idx("name")
+          idx_label_attr = find_orig_attr_idx("label")
+          idx_icon_attr = find_orig_attr_idx("icon")
           idx_exported_attr = find_orig_attr_idx("exported")
           idx_value_attr = find_orig_attr_idx("value")
-          assert idx_name_attr >= 0 and idx_value_attr >= 0
 
           idx_tag_activity = add_string("activity")
           idx_tag_filter = add_string("intent-filter")
@@ -805,10 +897,7 @@ jobs:
           idx_meta_val = add_string(target_main_class)
 
           def make_start_el(tag_idx, attr_list):
-              # attr_list: list of (ns_idx, name_idx, raw_idx, tv_type, tv_data)
-              hdr_size = 16
-              attr_start = 20
-              attr_size = 20
+              hdr_size, attr_start, attr_size = 16, 20, 20
               total = hdr_size + attr_start + len(attr_list) * attr_size
               buf = bytearray()
               buf.extend(struct.pack("<HHI", 0x0102, hdr_size, total))
@@ -824,6 +913,10 @@ jobs:
               return struct.pack("<HHIiiii", 0x0103, 16, 24, 1, -1, -1, tag_idx)
 
           act_attrs = [(android_ns_idx, idx_name_attr, idx_gate_cls, 0x03, idx_gate_cls)]
+          if idx_label_attr >= 0:
+              act_attrs.append((android_ns_idx, idx_label_attr, idx_brand_name, 0x03, idx_brand_name))
+          if idx_icon_attr >= 0 and primary_icon_res_id != 0:
+              act_attrs.append((android_ns_idx, idx_icon_attr, -1, 0x01, struct.unpack("<i", struct.pack("<I", primary_icon_res_id))[0]))
           if idx_exported_attr >= 0:
               act_attrs.append((android_ns_idx, idx_exported_attr, -1, 0x12, -1))
 
@@ -844,79 +937,55 @@ jobs:
           )
 
           rest_chunks[app_end_offset:app_end_offset] = injected_xml
-
-          # Re-encode String Pool
-          new_offsets = []
-          str_buf = bytearray()
-          for s in strings:
-              new_offsets.append(len(str_buf))
-              if is_utf8:
-                  u16_len = len(s.encode("utf-16le", errors="surrogatepass")) // 2
-                  u8_bytes = s.encode("utf-8", errors="surrogatepass")
-                  u8_len = len(u8_bytes)
-                  if u16_len >= 0x80:
-                      str_buf.extend(bytes([(u16_len >> 8) | 0x80, u16_len & 0xFF]))
-                  else:
-                      str_buf.append(u16_len)
-                  if u8_len >= 0x80:
-                      str_buf.extend(bytes([(u8_len >> 8) | 0x80, u8_len & 0xFF]))
-                  else:
-                      str_buf.append(u8_len)
-                  str_buf.extend(u8_bytes)
-                  str_buf.append(0)
-              else:
-                  u16_bytes = s.encode("utf-16le", errors="surrogatepass")
-                  u16_len = len(u16_bytes) // 2
-                  if u16_len >= 0x8000:
-                      str_buf.extend(struct.pack("<HH", (u16_len >> 16) | 0x8000, u16_len & 0xFFFF))
-                  else:
-                      str_buf.extend(struct.pack("<H", u16_len))
-                  str_buf.extend(u16_bytes)
-                  str_buf.extend(b"\x00\x00")
-
-          while len(str_buf) % 4 != 0:
-              str_buf.append(0)
-
-          new_strings_start = sp_hdr_size + 4 * len(strings) + 4 * style_count
-          new_styles_start = (new_strings_start + len(str_buf)) if style_count > 0 else 0
-          new_sp_size = new_strings_start + len(str_buf) + len(styles_blob)
-
-          new_sp = bytearray()
-          new_sp.extend(struct.pack(
-              "<HHIIIIII",
-              sp_type, sp_hdr_size, new_sp_size, len(strings), style_count, flags, new_strings_start, new_styles_start
-          ))
-          new_sp.extend(struct.pack(f"<{len(strings)}I", *new_offsets))
-          if style_count > 0:
-              new_sp.extend(struct.pack(f"<{style_count}I", *style_offsets))
-          new_sp.extend(str_buf)
-          new_sp.extend(styles_blob)
-
+          new_sp = encode_string_pool(sp_type, sp_hdr_size, style_count, flags, style_offsets, strings, styles_blob)
           new_total_size = xml_hdr_size + len(new_sp) + len(rest_chunks)
-          out_data = bytearray()
-          out_data.extend(struct.pack("<HHI", xml_type, xml_hdr_size, new_total_size))
-          out_data.extend(new_sp)
-          out_data.extend(rest_chunks)
-
+          out_xml = struct.pack("<HHI", xml_type, xml_hdr_size, new_total_size) + new_sp + bytes(rest_chunks)
           with open(manifest_path, "wb") as f:
-              f.write(out_data)
-          EOF
+              f.write(out_xml)
+          print(f"Manifest updated: label='Marketing Group', icon_res_ids={[hex(x) for x in icon_res_ids]}")
 
-          (cd merged_apk && zip -q -r -n .arsc:.so ../unified_unsigned.apk .)
+          # --- PART 2: Point all launcher icon resources in resources.arsc to res/mg_pro_icon.png ---
+          arsc_path = "merged_apk/resources.arsc"
+          with open(arsc_path, "rb") as f:
+              arsc = f.read()
 
-          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
-          "$BUILD_TOOLS/zipalign" -p -f 4 unified_unsigned.apk unified_aligned.apk
-          "$BUILD_TOOLS/apksigner" sign \
-            --ks release_gate.keystore \
-            --ks-pass pass:android \
-            --key-pass pass:android \
-            --out final_out/Marketing-Group.apk \
-            unified_aligned.apk
+          t_type, t_hdr_size, t_total_size, pkg_count = struct.unpack_from("<HHII", arsc, 0)
+          assert t_type == 0x0002
+          g_sp_type, g_sp_hdr, g_sp_size, g_style_cnt, g_flags, g_style_offs, g_strings, g_styles_blob = decode_string_pool(arsc, t_hdr_size)
+          pkg_chunks = arsc[t_hdr_size + g_sp_size:]
 
-          ls -lh final_out/Marketing-Group.apk
+          icon_str_indices = set()
+          for _hop in range(3):
+              p_off = 0
+              while p_off < len(pkg_chunks):
+                  c_type, c_hdr_size, c_size = struct.unpack_from("<HHI", pkg_chunks, p_off)
+                  if c_type == 0x0200:
+                      pkg_id, = struct.unpack_from("<I", pkg_chunks, p_off + 8)
+                      i_off = p_off + c_hdr_size
+                      while i_off < p_off + c_size:
+                          ic_type, ic_hdr_size, ic_size = struct.unpack_from("<HHI", pkg_chunks, i_off)
+                          if ic_type == 0x0201:
+                              type_id = pkg_chunks[i_off + 8]
+                              entry_count, entries_start = struct.unpack_from("<II", pkg_chunks, i_off + 12)
+                              for rid in list(icon_res_ids):
+                                  if ((rid >> 24) & 0xFF) == pkg_id and ((rid >> 16) & 0xFF) == type_id:
+                                      e_idx = rid & 0xFFFF
+                                      if e_idx < entry_count:
+                                          e_rel, = struct.unpack_from("<I", pkg_chunks, i_off + ic_hdr_size + e_idx * 4)
+                                          if e_rel != 0xFFFFFFFF:
+                                              e_abs = i_off + entries_start + e_rel
+                                              e_size, e_flags, _ = struct.unpack_from("<HHI", pkg_chunks, e_abs)
+                                              if (e_flags & 0x0001) == 0:
+                                                  _, _, v_type, v_data = struct.unpack_from("<HBBI", pkg_chunks, e_abs + e_size)
+                                                  if v_type == 0x01 and (v_data & 0xFF000000) == 0x7F000000:
+                                                      icon_res_ids.add(v_data)
+                                                  elif v_type == 0x03 and 0 <= v_data < len(g_strings):
+                                                      icon_str_indices.add(v_data)
+                          i_off += ic_size
+                  p_off += c_size
 
-      - name: Upload Unified Single APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Marketing-Group-Single-APK
-          path: final_out/Marketing-Group.apk
+          for s_idx in icon_str_indices:
+              print(f"Replacing icon resource path [{s_idx}]: {g_strings[s_idx]} -> res/mg_pro_icon.png")
+              g_strings[s_idx] = "res/mg_pro_icon.png"
+
+          new_g_
