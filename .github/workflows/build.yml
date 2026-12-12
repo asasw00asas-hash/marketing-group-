@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Unified Marketing Group APK
 
 on:
   push:
@@ -14,72 +14,494 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract project files
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Generate signing keystore
         run: |
-          mkdir -p extracted_proj
-          for z in *.zip; do
-            if [ -e "$z" ]; then
-              unzip -o "$z" -d extracted_proj
-            fi
-          done
-          PROJ_DIR=$(find extracted_proj -name "settings.gradle*" -exec dirname {} \; | head -n 1)
-          if [ -n "$PROJ_DIR" ]; then
-            cp -a "$PROJ_DIR"/. .
-          fi
-          rm -rf extracted_proj
+          rm -f release_gate.keystore
+          keytool -genkeypair -noprompt \
+            -keystore release_gate.keystore \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Marketing Group,O=MarketingGroup,C=EG"
 
-      - name: Set App Name to Marketing Group
+      - name: Compile standalone Activation Gate DEX
         run: |
-          python3 - << 'EOF'
-          import glob, re
+          mkdir -p gate_src/com/marketing/gate gate_classes gate_dex
+          cat << 'EOF' > gate_src/com/marketing/gate/ActivationActivity.java
+          package com.marketing.gate;
 
-          for path in glob.glob("app/src/main/res/values*/strings.xml"):
-              with open(path, "r", encoding="utf-8") as f:
-                  txt = f.read()
-              txt = re.sub(
-                  r'(<string\s+name="app_name"[^>]*>).*?(</string>)',
-                  r'\1Marketing Group\2',
-                  txt,
-                  flags=re.DOTALL
-              )
-              with open(path, "w", encoding="utf-8") as f:
-                  f.write(txt)
-              print(f"Updated app_name in {path}")
+          import android.app.Activity;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.content.pm.ActivityInfo;
+          import android.content.pm.PackageManager;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.text.InputType;
+          import android.util.TypedValue;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ProgressBar;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import android.widget.Toast;
 
-          manifest = "app/src/main/AndroidManifest.xml"
-          try:
-              with open(manifest, "r", encoding="utf-8") as f:
-                  mtxt = f.read()
-              mtxt = re.sub(
-                  r'(<application\b[^>]*\bandroid:label=")(?!@string/)[^"]*(")',
-                  r'\1Marketing Group\2',
-                  mtxt,
-                  count=1
-              )
-              with open(manifest, "w", encoding="utf-8") as f:
-                  f.write(mtxt)
-          except FileNotFoundError:
-              pass
+          import org.json.JSONObject;
+
+          import java.io.BufferedReader;
+          import java.io.InputStreamReader;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.net.URLEncoder;
+          import java.security.MessageDigest;
+          import java.util.UUID;
+
+          public class ActivationActivity extends Activity {
+
+              private static final String SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyNx7gUaBhtsdQ-zF1T38Ym33gWGOFZBeFnjDbEFlM_e6LJEM_2kaxFAhVktkSs96VY/exec";
+              private static final String PREFS_NAME = "mg_gate_prefs";
+              private static final String KEY_HWID = "saved_hwid";
+              private static final String KEY_LICENSE = "saved_license_key";
+
+              private EditText codeInput;
+              private Button activateBtn;
+              private ProgressBar loader;
+              private LinearLayout errorCard;
+              private TextView errorText;
+              private String deviceHwid;
+              private String targetMainActivity;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  targetMainActivity = resolveTargetActivity();
+                  deviceHwid = getOrCreateHwid();
+
+                  buildUi();
+
+                  SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                  String savedKey = prefs.getString(KEY_LICENSE, "");
+                  if (savedKey != null && !savedKey.trim().isEmpty()) {
+                      codeInput.setText(savedKey);
+                      verifyKeyAsync(savedKey.trim(), true);
+                  }
+              }
+
+              private String resolveTargetActivity() {
+                  try {
+                      ActivityInfo ai = getPackageManager().getActivityInfo(getComponentName(), PackageManager.GET_META_DATA);
+                      if (ai.metaData != null) {
+                          String target = ai.metaData.getString("target_main_activity");
+                          if (target != null && !target.isEmpty()) {
+                              return target;
+                          }
+                      }
+                  } catch (Exception ignored) {
+                  }
+                  return "";
+              }
+
+              private String getOrCreateHwid() {
+                  SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                  String existing = prefs.getString(KEY_HWID, "");
+                  if (existing != null && existing.length() == 24) {
+                      return existing;
+                  }
+                  String raw = "";
+                  try {
+                      raw = Settings.Secure.getString(getContentResolver(), Settings.Secure.ANDROID_ID);
+                  } catch (Exception ignored) {
+                  }
+                  if (raw == null || raw.isEmpty()) {
+                      raw = UUID.randomUUID().toString();
+                  }
+                  String hwid = sha256Upper24(raw + "_MG_VIP");
+                  prefs.edit().putString(KEY_HWID, hwid).apply();
+                  return hwid;
+              }
+
+              private String sha256Upper24(String input) {
+                  try {
+                      MessageDigest md = MessageDigest.getInstance("SHA-256");
+                      byte[] digest = md.digest(input.getBytes("UTF-8"));
+                      StringBuilder sb = new StringBuilder();
+                      for (byte b : digest) {
+                          sb.append(String.format("%02X", b));
+                      }
+                      return sb.substring(0, 24);
+                  } catch (Exception e) {
+                      return UUID.randomUUID().toString().replace("-", "").toUpperCase().substring(0, 24);
+                  }
+              }
+
+              private int dp(int value) {
+                  return (int) TypedValue.applyDimension(
+                          TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()
+                  );
+              }
+
+              private GradientDrawable roundBox(int fillColor, int strokeColor, int radiusDp) {
+                  GradientDrawable gd = new GradientDrawable();
+                  gd.setColor(fillColor);
+                  gd.setCornerRadius(dp(radiusDp));
+                  if (strokeColor != 0) {
+                      gd.setStroke(dp(1), strokeColor);
+                  }
+                  return gd;
+              }
+
+              private GradientDrawable gradientButton(int startColor, int endColor, int radiusDp) {
+                  GradientDrawable gd = new GradientDrawable(
+                          GradientDrawable.Orientation.LEFT_RIGHT,
+                          new int[]{startColor, endColor}
+                  );
+                  gd.setCornerRadius(dp(radiusDp));
+                  return gd;
+              }
+
+              private void buildUi() {
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setFillViewport(true);
+                  scroll.setBackgroundColor(Color.parseColor("#0B0F19"));
+
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+                  root.setPadding(dp(18), dp(24), dp(18), dp(24));
+                  root.setGravity(Gravity.CENTER_HORIZONTAL);
+                  scroll.addView(root);
+
+                  // Header badge + Title
+                  TextView logoBadge = new TextView(this);
+                  logoBadge.setText("F");
+                  logoBadge.setTextColor(Color.WHITE);
+                  logoBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
+                  logoBadge.setTypeface(Typeface.DEFAULT_BOLD);
+                  logoBadge.setGravity(Gravity.CENTER);
+                  logoBadge.setBackground(gradientButton(Color.parseColor("#2563EB"), Color.parseColor("#00D2FF"), 18));
+                  LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(dp(64), dp(64));
+                  badgeLp.bottomMargin = dp(10);
+                  root.addView(logoBadge, badgeLp);
+
+                  TextView title = new TextView(this);
+                  title.setText("Marketing Group");
+                  title.setTextColor(Color.parseColor("#F8FAFC"));
+                  title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22);
+                  title.setTypeface(Typeface.DEFAULT_BOLD);
+                  title.setGravity(Gravity.CENTER);
+                  root.addView(title);
+
+                  TextView subtitle = new TextView(this);
+                  subtitle.setText("بوابة تفعيل الاشتراك الذكية");
+                  subtitle.setTextColor(Color.parseColor("#94A3B8"));
+                  subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                  subtitle.setGravity(Gravity.CENTER);
+                  LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  subLp.bottomMargin = dp(20);
+                  root.addView(subtitle, subLp);
+
+                  // Card 1: HWID
+                  LinearLayout hwidCard = new LinearLayout(this);
+                  hwidCard.setOrientation(LinearLayout.VERTICAL);
+                  hwidCard.setBackground(roundBox(Color.parseColor("#111827"), Color.parseColor("#1F2937"), 16));
+                  hwidCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+                  LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  cardLp.bottomMargin = dp(14);
+                  root.addView(hwidCard, cardLp);
+
+                  TextView hwidTitle = new TextView(this);
+                  hwidTitle.setText("معرّف الجهاز الفريد (HWID)");
+                  hwidTitle.setTextColor(Color.parseColor("#E2E8F0"));
+                  hwidTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                  hwidTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                  hwidCard.addView(hwidTitle);
+
+                  TextView hwidDesc = new TextView(this);
+                  hwidDesc.setText("أرسل هذا المعرّف للمطور لتوليد كود التفعيل الخاص بجهازك");
+                  hwidDesc.setTextColor(Color.parseColor("#94A3B8"));
+                  hwidDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                  LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  descLp.topMargin = dp(4);
+                  descLp.bottomMargin = dp(10);
+                  hwidCard.addView(hwidDesc, descLp);
+
+                  LinearLayout hwidRow = new LinearLayout(this);
+                  hwidRow.setOrientation(LinearLayout.HORIZONTAL);
+                  hwidRow.setGravity(Gravity.CENTER_VERTICAL);
+                  hwidRow.setBackground(roundBox(Color.parseColor("#0F172A"), Color.parseColor("#334155"), 12));
+                  hwidRow.setPadding(dp(12), dp(8), dp(10), dp(8));
+                  hwidCard.addView(hwidRow);
+
+                  TextView hwidValue = new TextView(this);
+                  hwidValue.setText(deviceHwid);
+                  hwidValue.setTextColor(Color.parseColor("#38BDF8"));
+                  hwidValue.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                  hwidValue.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                  LinearLayout.LayoutParams valLp = new LinearLayout.LayoutParams(
+                          0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                  hwidRow.addView(hwidValue, valLp);
+
+                  Button copyBtn = new Button(this);
+                  copyBtn.setText("نسخ");
+                  copyBtn.setTextColor(Color.WHITE);
+                  copyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                  copyBtn.setBackground(roundBox(Color.parseColor("#1D4ED8"), 0, 10));
+                  copyBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
+                  copyBtn.setOnClickListener(v -> {
+                      ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                      if (cm != null) {
+                          cm.setPrimaryClip(ClipData.newPlainText("HWID", deviceHwid));
+                          Toast.makeText(this, "تم نسخ معرّف الجهاز", Toast.LENGTH_SHORT).show();
+                      }
+                  });
+                  hwidRow.addView(copyBtn);
+
+                  // Card 2: Activation Input
+                  LinearLayout actCard = new LinearLayout(this);
+                  actCard.setOrientation(LinearLayout.VERTICAL);
+                  actCard.setBackground(roundBox(Color.parseColor("#111827"), Color.parseColor("#1F2937"), 16));
+                  actCard.setPadding(dp(16), dp(16), dp(16), dp(16));
+                  root.addView(actCard, cardLp);
+
+                  TextView actTitle = new TextView(this);
+                  actTitle.setText("تفعيل الاشتراك");
+                  actTitle.setTextColor(Color.parseColor("#E2E8F0"));
+                  actTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+                  actTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                  LinearLayout.LayoutParams actTitleLp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  actTitleLp.bottomMargin = dp(10);
+                  actCard.addView(actTitle, actTitleLp);
+
+                  codeInput = new EditText(this);
+                  codeInput.setHint("أدخل كود التفعيل هنا (مثال: PRO-XXXX)");
+                  codeInput.setHintTextColor(Color.parseColor("#64748B"));
+                  codeInput.setTextColor(Color.WHITE);
+                  codeInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                  codeInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+                  codeInput.setSingleLine(true);
+                  codeInput.setGravity(Gravity.CENTER);
+                  codeInput.setBackground(roundBox(Color.parseColor("#0F172A"), Color.parseColor("#334155"), 12));
+                  codeInput.setPadding(dp(14), dp(13), dp(14), dp(13));
+                  LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                  inputLp.bottomMargin = dp(12);
+                  actCard.addView(codeInput, inputLp);
+
+                  activateBtn = new Button(this);
+                  activateBtn.setText("تفعيل وتشغيل التطبيق");
+                  activateBtn.setTextColor(Color.WHITE);
+                  activateBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                  activateBtn.setTypeface(Typeface.DEFAULT_BOLD);
+                  activateBtn.setBackground(gradientButton(Color.parseColor("#2563EB"), Color.parseColor("#0284C7"), 12));
+                  activateBtn.setPadding(dp(14), dp(13), dp(14), dp(13));
+                  activateBtn.setOnClickListener(v -> {
+                      String entered = codeInput.getText().toString().trim();
+                      if (entered.isEmpty()) {
+                          showError("يرجى إدخال كود التفعيل أولاً.");
+                          return;
+                      }
+                      verifyKeyAsync(entered, false);
+                  });
+                  actCard.addView(activateBtn);
+
+                  loader = new ProgressBar(this);
+                  loader.setVisibility(View.GONE);
+                  LinearLayout.LayoutParams loaderLp = new LinearLayout.LayoutParams(dp(32), dp(32));
+                  loaderLp.gravity = Gravity.CENTER_HORIZONTAL;
+                  loaderLp.topMargin = dp(12);
+                  actCard.addView(loader, loaderLp);
+
+                  // Card 3: Error / Status Box
+                  errorCard = new LinearLayout(this);
+                  errorCard.setOrientation(LinearLayout.VERTICAL);
+                  errorCard.setBackground(roundBox(Color.parseColor("#2A1215"), Color.parseColor("#EF4444"), 14));
+                  errorCard.setPadding(dp(14), dp(14), dp(14), dp(14));
+                  errorCard.setVisibility(View.GONE);
+                  root.addView(errorCard, cardLp);
+
+                  errorText = new TextView(this);
+                  errorText.setTextColor(Color.parseColor("#FCA5A5"));
+                  errorText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                  errorCard.addView(errorText);
+
+                  // WhatsApp Button
+                  Button waBtn = new Button(this);
+                  waBtn.setText("تواصل لطلب أو تجديد الاشتراك عبر واتساب");
+                  waBtn.setTextColor(Color.WHITE);
+                  waBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                  waBtn.setTypeface(Typeface.DEFAULT_BOLD);
+                  waBtn.setBackground(gradientButton(Color.parseColor("#25D366"), Color.parseColor("#128C7E"), 12));
+                  waBtn.setPadding(dp(14), dp(13), dp(14), dp(13));
+                  waBtn.setOnClickListener(v -> {
+                      try {
+                          startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/")));
+                      } catch (Exception ignored) {
+                      }
+                  });
+                  root.addView(waBtn);
+
+                  setContentView(scroll);
+              }
+
+              private void setLoading(boolean loading) {
+                  loader.setVisibility(loading ? View.VISIBLE : View.GONE);
+                  activateBtn.setEnabled(!loading);
+                  activateBtn.setAlpha(loading ? 0.6f : 1.0f);
+                  if (loading) {
+                      errorCard.setVisibility(View.GONE);
+                  }
+              }
+
+              private void showError(String msg) {
+                  errorText.setText(msg);
+                  errorCard.setVisibility(View.VISIBLE);
+              }
+
+              private void launchMergedTargetApp() {
+                  if (targetMainActivity == null || targetMainActivity.isEmpty()) {
+                      showError("تم تفعيل الكود بنجاح، ولكن لم يتم العثور على الواجهة الداخلية للتشغيل.");
+                      return;
+                  }
+                  try {
+                      Intent intent = new Intent();
+                      intent.setClassName(getPackageName(), targetMainActivity);
+                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                      startActivity(intent);
+                      finish();
+                  } catch (Exception e) {
+                      showError("خطأ أثناء تشغيل الواجهة الداخلية: " + e.getMessage());
+                  }
+              }
+
+              private void verifyKeyAsync(final String licenseKey, final boolean silentStartup) {
+                  runOnUiThread(() -> setLoading(true));
+                  new Thread(() -> {
+                      try {
+                          String queryUrl = SCRIPT_URL
+                                  + "?action=verify&key=" + URLEncoder.encode(licenseKey, "UTF-8")
+                                  + "&hwid=" + URLEncoder.encode(deviceHwid, "UTF-8");
+
+                          String body = fetchWithRedirects(queryUrl, 6);
+                          JSONObject obj = new JSONObject(body);
+                          String status = obj.optString("status", "");
+
+                          if ("valid".equalsIgnoreCase(status)) {
+                              getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                                      .edit()
+                                      .putString(KEY_LICENSE, licenseKey)
+                                      .apply();
+                              runOnUiThread(() -> {
+                                  setLoading(false);
+                                  Toast.makeText(this, "تم التفعيل بنجاح", Toast.LENGTH_SHORT).show();
+                                  launchMergedTargetApp();
+                              });
+                          } else {
+                              getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                                      .edit()
+                                      .remove(KEY_LICENSE)
+                                      .apply();
+                              String reason = obj.optString("reason", "unknown");
+                              String arabicMsg = mapReasonToArabic(reason);
+                              runOnUiThread(() -> {
+                                  setLoading(false);
+                                  if (!silentStartup) {
+                                      showError(arabicMsg);
+                                  }
+                              });
+                          }
+                      } catch (Exception e) {
+                          runOnUiThread(() -> {
+                              setLoading(false);
+                              if (!silentStartup) {
+                                  showError("تعذر الاتصال بالسيرفر، تأكد من اتصال الإنترنت وحاول مرة أخرى.");
+                              }
+                          });
+                      }
+                  }).start();
+              }
+
+              private String fetchWithRedirects(String urlStr, int maxRedirects) throws Exception {
+                  String current = urlStr;
+                  for (int i = 0; i <= maxRedirects; i++) {
+                      HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+                      conn.setInstanceFollowRedirects(false);
+                      conn.setRequestMethod("GET");
+                      conn.setConnectTimeout(15000);
+                      conn.setReadTimeout(15000);
+                      int code = conn.getResponseCode();
+                      if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                          String nextLoc = conn.getHeaderField("Location");
+                          conn.disconnect();
+                          if (nextLoc == null || nextLoc.isEmpty()) {
+                              throw new Exception("Redirect without Location");
+                          }
+                          current = nextLoc;
+                          continue;
+                      }
+                      BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
+                      StringBuilder sb = new StringBuilder();
+                      String line;
+                      while ((line = reader.readLine()) != null) {
+                          sb.append(line);
+                      }
+                      reader.close();
+                      conn.disconnect();
+                      return sb.toString();
+                  }
+                  throw new Exception("Too many redirects");
+              }
+
+              private String mapReasonToArabic(String reason) {
+                  switch (reason) {
+                      case "not_found":
+                          return "لم يتم العثور على الكود في السيرفر (not_found). تأكد من صحة الكود.";
+                      case "expired":
+                          return "انتهت صلاحية هذا الاشتراك (expired). يرجى التواصل للتجديد.";
+                      case "frozen":
+                          return "تم تجميد هذا الكود من الإدارة (frozen).";
+                      case "hwid_mismatch":
+                          return "هذا الكود مفعّل مسبقاً على جهاز آخر (hwid_mismatch).";
+                      default:
+                          return "الكود غير صالح (" + reason + ").";
+                  }
+              }
+          }
           EOF
 
-      - name: Generate debug keystore
-        run: |
-          rm -f debug.keystore app/debug.keystore
-          for path in debug.keystore app/debug.keystore; do
-            keytool -genkeypair -noprompt \
-              -keystore "$path" \
-              -storepass android \
-              -keypass android \
-              -alias androiddebugkey \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          done
+          ANDROID_JAR=$(ls -d $ANDROID_HOME/platforms/android-*/android.jar | sort -V | tail -n 1)
+          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
 
-      - name: Download and clone Inner APK as a separate isolated app
+          javac -source 1.8 -target 1.8 -classpath "$ANDROID_JAR" -d gate_classes gate_src/com/marketing/gate/ActivationActivity.java
+          "$BUILD_TOOLS/d8" --min-api 24 --lib "$ANDROID_JAR" --output gate_dex gate_classes/com/marketing/gate/*.class
+          ls -lh gate_dex/classes.dex
+
+      - name: Merge Activation Gate directly into Target APK (Single App)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p app/src/main/assets temp_release unpacked_raw
+          mkdir -p temp_release merged_apk final_out
           gh release download v1.0 -D temp_release/
           for f in temp_release/*.zip; do
             if [ -e "$f" ]; then
@@ -93,24 +515,92 @@ jobs:
             exit 1
           fi
 
-          unzip -q "$RAW_APK" -d unpacked_raw
-          rm -rf unpacked_raw/META-INF
+          unzip -q "$RAW_APK" -d merged_apk
+          rm -rf merged_apk/META-INF
 
+          # Find next available classesN.dex slot
+          DEX_IDX=2
+          while [ -f "merged_apk/classes${DEX_IDX}.dex" ]; do
+            DEX_IDX=$((DEX_IDX + 1))
+          done
+          cp gate_dex/classes.dex "merged_apk/classes${DEX_IDX}.dex"
+          echo "Injected Activation Gate as classes${DEX_IDX}.dex"
+
+          # Generate custom "F" PNG icon and replace existing launcher PNGs safely
+          python3 - << 'EOF'
+          import os, struct, zlib
+
+          def make_f_icon_png(size):
+              # Dark luxury background (#0B0F19) with bold cyan-white "F"
+              bg = (11, 15, 25, 255)
+              border = (37, 99, 235, 255)
+              fg = (0, 210, 255, 255)
+              fg_top = (255, 255, 255, 255)
+
+              rows = []
+              margin = max(1, size // 12)
+              left = int(size * 0.32)
+              right = int(size * 0.72)
+              mid_right = int(size * 0.64)
+              top = int(size * 0.22)
+              bottom = int(size * 0.78)
+              stem_w = max(2, int(size * 0.13))
+              bar_h = max(2, int(size * 0.12))
+              mid_y = int(size * 0.46)
+
+              for y in range(size):
+                  row = bytearray([0])
+                  for x in range(size):
+                      in_stem = (left <= x < left + stem_w) and (top <= y < bottom)
+                      in_top_bar = (left <= x < right) and (top <= y < top + bar_h)
+                      in_mid_bar = (left <= x < mid_right) and (mid_y <= y < mid_y + bar_h)
+                      is_edge = (x < margin or x >= size - margin or y < margin or y >= size - margin)
+
+                      if in_stem or in_top_bar or in_mid_bar:
+                          px = fg_top if y < (top + bottom) // 2 else fg
+                      elif is_edge:
+                          px = border
+                      else:
+                          px = bg
+                      row.extend(px)
+                  rows.append(bytes(row))
+
+              raw = b"".join(rows)
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+              ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+              return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b"")
+
+          for root, _, files in os.walk("merged_apk/res"):
+              for fn in files:
+                  if fn.endswith(".png") and ("ic_launcher" in fn or "app_icon" in fn):
+                      fpath = os.path.join(root, fn)
+                      with open(fpath, "rb") as f:
+                          hdr = f.read(24)
+                      if len(hdr) == 24 and hdr[:8] == b"\x89PNG\r\n\x1a\n":
+                          w, h = struct.unpack(">II", hdr[16:24])
+                          if w == h and 36 <= w <= 512:
+                              with open(fpath, "wb") as f:
+                                  f.write(make_f_icon_png(w))
+                              print(f"Replaced launcher icon: {fpath} ({w}x{h})")
+          EOF
+
+          # Patch Binary AndroidManifest.xml to make ActivationActivity the single entry point
           python3 - << 'EOF'
           import struct
 
-          manifest_path = "unpacked_raw/AndroidManifest.xml"
+          manifest_path = "merged_apk/AndroidManifest.xml"
           with open(manifest_path, "rb") as f:
               data = f.read()
 
           xml_type, xml_hdr_size, xml_total_size = struct.unpack_from("<HHI", data, 0)
-          assert xml_type == 0x0003, f"Unexpected XML header: {hex(xml_type)}"
+          assert xml_type == 0x0003
 
           sp_off = xml_hdr_size
           sp_type, sp_hdr_size, sp_size, str_count, style_count, flags, strings_start, styles_start = struct.unpack_from(
               "<HHIIIIII", data, sp_off
           )
-          assert sp_type == 0x0001, f"Unexpected StringPool header: {hex(sp_type)}"
           is_utf8 = bool(flags & 0x00000100)
 
           str_offsets = list(struct.unpack_from(f"<{str_count}I", data, sp_off + sp_hdr_size))
@@ -121,8 +611,7 @@ jobs:
               pos = sp_off + strings_start + str_offsets[i]
               if is_utf8:
                   b0 = data[pos]; pos += 1
-                  if b0 & 0x80:
-                      pos += 1
+                  if b0 & 0x80: pos += 1
                   b0 = data[pos]; pos += 1
                   if b0 & 0x80:
                       u8_len = ((b0 & 0x7F) << 8) | data[pos]; pos += 1
@@ -139,6 +628,7 @@ jobs:
                   s = data[pos:pos + u16_len * 2].decode("utf-16le", errors="surrogatepass")
               strings.append(s)
 
+          orig_str_count = len(strings)
           styles_blob = data[sp_off + styles_start : sp_off + sp_size] if style_count > 0 else b""
           rest_chunks = bytearray(data[sp_off + sp_size:])
 
@@ -149,34 +639,98 @@ jobs:
                   strings.append(new_s)
                   return len(strings) - 1
 
-          # Pass 1: discover original package name and app-defined permissions
+          # Parse chunks to discover package, namespace, original launcher activity, and permissions
+          android_ns_idx = -1
           old_pkg = None
           custom_perms = set()
+
+          # Track activities and intent filters to find original LAUNCHER target
+          cur_act_tag = None
+          cur_act_name = None
+          cur_act_target = None
+          in_filter = False
+          filter_has_main = False
+          filter_has_launcher = False
+          launcher_cat_attr_offsets = []
+          target_main_class = None
+
           off = 0
           while off < len(rest_chunks):
               c_type, c_hdr_size, c_size = struct.unpack_from("<HHI", rest_chunks, off)
-              if c_type == 0x0102:
+              if c_type == 0x0100:  # START_NAMESPACE
+                  _, uri_idx = struct.unpack_from("<ii", rest_chunks, off + 16)
+                  if 0 <= uri_idx < len(strings) and "schemas.android.com/apk/res/android" in strings[uri_idx]:
+                      android_ns_idx = uri_idx
+              elif c_type == 0x0102:  # START_ELEMENT
                   el_idx, = struct.unpack_from("<i", rest_chunks, off + 20)
                   attr_start, attr_size, attr_count = struct.unpack_from("<HHH", rest_chunks, off + 24)
                   el_tag = strings[el_idx] if 0 <= el_idx < len(strings) else ""
+
+                  attrs = {}
+                  attr_offsets = {}
                   for a in range(attr_count):
                       a_off = off + 16 + attr_start + a * attr_size
                       _, a_name_idx, a_raw_idx, _, _, tv_type, a_data = struct.unpack_from("<iiiHBBi", rest_chunks, a_off)
                       a_name = strings[a_name_idx] if 0 <= a_name_idx < len(strings) else ""
                       val_idx = a_raw_idx if a_raw_idx >= 0 else (a_data if tv_type == 0x03 else -1)
                       if 0 <= val_idx < len(strings):
-                          val = strings[val_idx]
-                          if el_tag == "manifest" and a_name == "package":
-                              old_pkg = val
-                          elif el_tag == "permission" and a_name == "name":
-                              custom_perms.add(val)
+                          attrs[a_name] = strings[val_idx]
+                          attr_offsets[a_name] = a_off
+
+                  if el_tag == "manifest" and "package" in attrs:
+                      old_pkg = attrs["package"]
+                  elif el_tag == "permission" and "name" in attrs:
+                      custom_perms.add(attrs["name"])
+                  elif el_tag in ("activity", "activity-alias"):
+                      cur_act_tag = el_tag
+                      cur_act_name = attrs.get("name", "")
+                      cur_act_target = attrs.get("targetActivity", "")
+                  elif el_tag == "intent-filter" and cur_act_tag is not None:
+                      in_filter = True
+                      filter_has_main = False
+                      filter_has_launcher = False
+                      filter_cat_offsets = []
+                  elif el_tag == "action" and in_filter:
+                      if attrs.get("name") == "android.intent.action.MAIN":
+                          filter_has_main = True
+                  elif el_tag == "category" and in_filter:
+                      if attrs.get("name") == "android.intent.category.LAUNCHER":
+                          filter_has_launcher = True
+                          filter_cat_offsets.append(attr_offsets["name"])
+
+              elif c_type == 0x0103:  # END_ELEMENT
+                  el_idx, = struct.unpack_from("<i", rest_chunks, off + 20)
+                  el_tag = strings[el_idx] if 0 <= el_idx < len(strings) else ""
+                  if el_tag == "intent-filter" and in_filter:
+                      if filter_has_main and filter_has_launcher:
+                          chosen = cur_act_name
+                          if chosen.startswith(".") and old_pkg:
+                              chosen = old_pkg + chosen
+                          if target_main_class is None:
+                              target_main_class = chosen
+                          launcher_cat_attr_offsets.extend(filter_cat_offsets)
+                      in_filter = False
+                  elif el_tag in ("activity", "activity-alias"):
+                      cur_act_tag = None
+
               off += c_size
 
-          assert old_pkg, "Could not find package attribute in AndroidManifest.xml"
+          assert old_pkg, "Manifest package not found"
+          assert target_main_class, "Original LAUNCHER activity not found"
           new_pkg = old_pkg + ".vip"
-          print(f"Cloned binary AndroidManifest package: {old_pkg} -> {new_pkg}")
+          print(f"Merging into single app: {old_pkg} -> {new_pkg}, target main: {target_main_class}")
 
-          # Pass 2: rewrite package, relative component class names, provider authorities, and custom permissions
+          # Demote original LAUNCHER category to DEFAULT so only Marketing Group icon appears
+          default_cat_idx = add_string("android.intent.category.DEFAULT")
+          for a_off in launcher_cat_attr_offsets:
+              _, _, a_raw_idx, _, _, tv_type, _ = struct.unpack_from("<iiiHBBi", rest_chunks, a_off)
+              if a_raw_idx >= 0:
+                  struct.pack_into("<i", rest_chunks, a_off + 8, default_cat_idx)
+              if tv_type == 0x03:
+                  struct.pack_into("<i", rest_chunks, a_off + 16, default_cat_idx)
+
+          # Rewrite package, component relative names, authorities, permissions, and app label
+          app_end_offset = None
           off = 0
           while off < len(rest_chunks):
               c_type, c_hdr_size, c_size = struct.unpack_from("<HHI", rest_chunks, off)
@@ -194,6 +748,8 @@ jobs:
                           new_val = old_val
                           if el_tag == "manifest" and a_name == "package":
                               new_val = new_pkg
+                          elif el_tag == "application" and a_name == "label":
+                              new_val = "Marketing Group"
                           elif a_name == "name" and old_val.startswith(".") and el_tag in (
                               "application", "activity", "activity-alias", "service", "receiver", "provider"
                           ):
@@ -215,7 +771,79 @@ jobs:
                                   struct.pack_into("<i", rest_chunks, a_off + 8, new_idx)
                               if tv_type == 0x03:
                                   struct.pack_into("<i", rest_chunks, a_off + 16, new_idx)
+              elif c_type == 0x0103:
+                  el_idx, = struct.unpack_from("<i", rest_chunks, off + 20)
+                  el_tag = strings[el_idx] if 0 <= el_idx < len(strings) else ""
+                  if el_tag == "application":
+                      app_end_offset = off
               off += c_size
+
+          assert app_end_offset is not None, "</application> end tag not found"
+
+          # Helper to build binary XML start/end elements using existing framework attribute indices
+          def find_orig_attr_idx(attr_name):
+              for i in range(orig_str_count):
+                  if strings[i] == attr_name:
+                      return i
+              return -1
+
+          idx_name_attr = find_orig_attr_idx("name")
+          idx_exported_attr = find_orig_attr_idx("exported")
+          idx_value_attr = find_orig_attr_idx("value")
+          assert idx_name_attr >= 0 and idx_value_attr >= 0
+
+          idx_tag_activity = add_string("activity")
+          idx_tag_filter = add_string("intent-filter")
+          idx_tag_action = add_string("action")
+          idx_tag_category = add_string("category")
+          idx_tag_meta = add_string("meta-data")
+
+          idx_gate_cls = add_string("com.marketing.gate.ActivationActivity")
+          idx_main_act = add_string("android.intent.action.MAIN")
+          idx_launcher_cat = add_string("android.intent.category.LAUNCHER")
+          idx_meta_key = add_string("target_main_activity")
+          idx_meta_val = add_string(target_main_class)
+
+          def make_start_el(tag_idx, attr_list):
+              # attr_list: list of (ns_idx, name_idx, raw_idx, tv_type, tv_data)
+              hdr_size = 16
+              attr_start = 20
+              attr_size = 20
+              total = hdr_size + attr_start + len(attr_list) * attr_size
+              buf = bytearray()
+              buf.extend(struct.pack("<HHI", 0x0102, hdr_size, total))
+              buf.extend(struct.pack("<ii", 1, -1))
+              buf.extend(struct.pack("<ii", -1, tag_idx))
+              buf.extend(struct.pack("<HHH", attr_start, attr_size, len(attr_list)))
+              buf.extend(struct.pack("<HHH", 0, 0, 0))
+              for ns_i, name_i, raw_i, tv_t, tv_d in attr_list:
+                  buf.extend(struct.pack("<iiiHBBi", ns_i, name_i, raw_i, 8, 0, tv_t, tv_d))
+              return bytes(buf)
+
+          def make_end_el(tag_idx):
+              return struct.pack("<HHIiiii", 0x0103, 16, 24, 1, -1, -1, tag_idx)
+
+          act_attrs = [(android_ns_idx, idx_name_attr, idx_gate_cls, 0x03, idx_gate_cls)]
+          if idx_exported_attr >= 0:
+              act_attrs.append((android_ns_idx, idx_exported_attr, -1, 0x12, -1))
+
+          injected_xml = (
+              make_start_el(idx_tag_activity, act_attrs)
+              + make_start_el(idx_tag_filter, [])
+              + make_start_el(idx_tag_action, [(android_ns_idx, idx_name_attr, idx_main_act, 0x03, idx_main_act)])
+              + make_end_el(idx_tag_action)
+              + make_start_el(idx_tag_category, [(android_ns_idx, idx_name_attr, idx_launcher_cat, 0x03, idx_launcher_cat)])
+              + make_end_el(idx_tag_category)
+              + make_end_el(idx_tag_filter)
+              + make_start_el(idx_tag_meta, [
+                  (android_ns_idx, idx_name_attr, idx_meta_key, 0x03, idx_meta_key),
+                  (android_ns_idx, idx_value_attr, idx_meta_val, 0x03, idx_meta_val),
+              ])
+              + make_end_el(idx_tag_meta)
+              + make_end_el(idx_tag_activity)
+          )
+
+          rest_chunks[app_end_offset:app_end_offset] = injected_xml
 
           # Re-encode String Pool
           new_offsets = []
@@ -274,42 +902,21 @@ jobs:
               f.write(out_data)
           EOF
 
-          (cd unpacked_raw && zip -q -r -n .arsc:.so ../cloned_unsigned.apk .)
+          (cd merged_apk && zip -q -r -n .arsc:.so ../unified_unsigned.apk .)
 
           BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
-          "$BUILD_TOOLS/zipalign" -p -f 4 cloned_unsigned.apk cloned_aligned.apk
+          "$BUILD_TOOLS/zipalign" -p -f 4 unified_unsigned.apk unified_aligned.apk
           "$BUILD_TOOLS/apksigner" sign \
-            --ks debug.keystore \
+            --ks release_gate.keystore \
             --ks-pass pass:android \
             --key-pass pass:android \
-            --out app/src/main/assets/inner_app.apk \
-            cloned_aligned.apk
+            --out final_out/Marketing-Group.apk \
+            unified_aligned.apk
 
-          rm -rf temp_release unpacked_raw cloned_unsigned.apk cloned_aligned.apk
-          ls -lh app/src/main/assets/
+          ls -lh final_out/Marketing-Group.apk
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          java-version: '17'
-          distribution: 'temurin'
-
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
-
-      - name: Build Debug APK
-        run: |
-          if [ -f "./gradlew" ] && [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
-            chmod +x ./gradlew
-            ./gradlew assembleDebug
-          else
-            gradle assembleDebug
-          fi
-
-      - name: Upload Final APK
+      - name: Upload Unified Single APK
         uses: actions/upload-artifact@v4
         with:
-          name: Marketing-Wrapper-APK
-          path: app/build/outputs/apk/debug/*.apk
+          name: Marketing-Group-Single-APK
+          path: final_out/Marketing-Group.apk
